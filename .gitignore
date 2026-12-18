@@ -1,0 +1,14 @@
+# Local toolchains & runtime data
+tools/
+aetherdesk-data/
+pc-share-data/
+
+# Compiled binaries
+*.exe
+!assets/*.ico
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
