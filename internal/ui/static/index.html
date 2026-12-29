@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="midnight">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AetherDesk — Local Wi-Fi Workspace</title>
+  <link rel="icon" type="image/png" href="/icon.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="ambient-bg" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <!-- Native Desktop App Menu Bar -->
+    <header class="menubar" id="menubar">
+      <div class="menubar-left">
+        <div class="brand-mark">
+          <img src="/icon.png" alt="AetherDesk" class="brand-icon-img" />
+          <span class="brand-name">AetherDesk</span>
+        </div>
+
+        <div class="menu-items" id="menuBarItems">
+          <div class="menu-group">
+            <button class="menu-trigger" data-menu="file">File</button>
+            <div class="menu-dropdown hidden" id="menu-file">
+              <button data-action="open-received"><span>Open Received Files</span><kbd>Ctrl+O</kbd></button>
+              <button data-action="screenshot"><span>Save Remote Screenshot</span><kbd>Ctrl+S</kbd></button>
+              <div class="menu-sep"></div>
+              <button data-action="firewall"><span>Allow LAN in Windows Firewall…</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="quit" class="danger-item"><span>Quit AetherDesk</span><kbd>Ctrl+Q</kbd></button>
+            </div>
+          </div>
+
+          <div class="menu-group">
+            <button class="menu-trigger" data-menu="connection">Connection</button>
+            <div class="menu-dropdown hidden" id="menu-connection">
+              <button data-action="manual-connect"><span>Connect by IP Address…</span><kbd>Ctrl+N</kbd></button>
+              <button data-action="copy-pin"><span>Copy My 6-Digit PIN</span><kbd>Ctrl+Shift+P</kbd></button>
+              <button data-action="rotate-pin"><span>Generate New Pair PIN</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="disconnect-peer"><span>Disconnect Remote View</span></button>
+              <button data-action="kill-switch" class="danger-item"><span>Disconnect All Sessions</span><kbd>Ctrl+Shift+D</kbd></button>
+            </div>
+          </div>
+
+          <div class="menu-group">
+            <button class="menu-trigger" data-menu="view">View</button>
+            <div class="menu-dropdown hidden" id="menu-view">
+              <button data-action="tab-devices"><span>Devices & Discovery</span><kbd>Ctrl+1</kbd></button>
+              <button data-action="tab-screen"><span>Remote Screen</span><kbd>Ctrl+2</kbd></button>
+              <button data-action="tab-files"><span>Files & Drop</span><kbd>Ctrl+3</kbd></button>
+              <button data-action="tab-media"><span>Mic & Camera Bridge</span><kbd>Ctrl+4</kbd></button>
+              <button data-action="tab-clipboard"><span>Common Clipboard</span><kbd>Ctrl+5</kbd></button>
+              <button data-action="tab-security"><span>Sync, Themes & Security</span><kbd>Ctrl+6</kbd></button>
+              <div class="menu-sep"></div>
+              <button data-action="theme-midnight"><span>Theme: Aether Midnight</span></button>
+              <button data-action="theme-ashen"><span>Theme: Ashen Dark</span></button>
+              <button data-action="theme-claude-dark"><span>Theme: Claude Warm Dark</span></button>
+              <button data-action="theme-claude-light"><span>Theme: Claude Parchment</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="fullscreen"><span>Toggle Fullscreen</span><kbd>F11</kbd></button>
+              <button data-action="cmd-palette"><span>Command Palette</span><kbd>Ctrl+K</kbd></button>
+            </div>
+          </div>
+
+          <div class="menu-group">
+            <button class="menu-trigger" data-menu="tools">Tools</button>
+            <div class="menu-dropdown hidden" id="menu-tools">
+              <button data-action="type-text"><span>Type Text on Remote PC…</span></button>
+              <button data-action="toggle-fps-mouse"><span>Toggle 3D Game Pointer Lock</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="combo-win"><span>Send Windows Key</span></button>
+              <button data-action="combo-alttab"><span>Send Alt + Tab</span></button>
+              <button data-action="combo-taskmgr"><span>Open Remote Task Manager</span></button>
+              <button data-action="combo-lock"><span>Lock Remote PC (Win+L)</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="release-keys"><span>Release Stuck Keys</span></button>
+            </div>
+          </div>
+
+          <div class="menu-group">
+            <button class="menu-trigger" data-menu="help">Help</button>
+            <div class="menu-dropdown hidden" id="menu-help">
+              <button data-action="diagnostics"><span>Network & Firewall Diagnostics</span></button>
+              <button data-action="shortcuts"><span>Keyboard Shortcuts</span></button>
+              <div class="menu-sep"></div>
+              <button data-action="about"><span>About AetherDesk</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="menubar-right">
+        <button class="cmd-trigger" id="btnOpenCmd" title="Open Command Palette (Ctrl+K)">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>Quick Actions</span>
+          <kbd>Ctrl+K</kbd>
+        </button>
+
+        <button class="icon-btn" id="btnQuickTheme" title="Cycle Theme (Midnight / Ashen / Claude Dark / Claude Light)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+        </button>
+
+        <div class="status-pill" id="connStatusPill">
+          <span class="pulse-dot offline"></span>
+          <span id="connStatusText">LAN Ready</span>
+        </div>
+
+        <button class="icon-btn danger-subtle" id="btnKillSwitch" title="Kill Switch: Disconnect all active sessions (Ctrl+Shift+D)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Workspace Body -->
+    <div class="workspace-body">
+      <aside class="sidebar" id="sidebar">
+        <nav class="nav-rail" id="navTabs">
+          <button class="nav-item active" data-tab="devices">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
+            <span>Devices</span>
+            <span class="nav-count hidden" id="navPeerCount">0</span>
+          </button>
+
+          <button class="nav-item" data-tab="screen">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <span>Remote Screen</span>
+            <span class="live-indicator hidden" id="screenLiveDot"></span>
+          </button>
+
+          <button class="nav-item" data-tab="files">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+            <span>Files & Drop</span>
+            <span class="nav-count hidden" id="navTransferCount">0</span>
+          </button>
+
+          <button class="nav-item" data-tab="media">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <span>Mic & Camera</span>
+            <span class="live-indicator hidden" id="mediaLiveDot"></span>
+          </button>
+
+          <button class="nav-item" data-tab="clipboard">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
+            <span>Clipboard</span>
+          </button>
+
+          <button class="nav-item" data-tab="security">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span>Sync & Security</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="rail-pin-card" id="railPinCard" title="Click to copy your 6-digit Pair PIN">
+            <div class="rail-pin-label">
+              <span>MY PAIR PIN</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </div>
+            <div class="rail-pin-val mono" id="railPinVal">••••••</div>
+            <div class="rail-tls-tag">TLS 1.3 • Offline LAN</div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="main-area">
+        <!-- VIEW 1: DEVICES -->
+        <section class="view active" id="view-devices">
+          <div class="view-container">
+            <div class="page-head">
+              <div>
+                <h1>Local Wi-Fi Workspace</h1>
+                <p class="subtitle">Zero-internet encrypted bridge for desktop, files, clipboard, mic & camera.</p>
+              </div>
+              <div class="page-head-actions">
+                <button class="btn btn-secondary btn-sm" id="btnDiagnosticsQuick">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+                  Firewall Setup
+                </button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <div class="card hero-card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">THIS COMPUTER</div>
+                    <h2 id="selfName">—</h2>
+                  </div>
+                  <span class="chip chip-ok"><span class="chip-dot"></span>Discoverable</span>
+                </div>
+
+                <div class="pin-box">
+                  <div class="pin-label">6-DIGIT PAIR PIN</div>
+                  <div class="pin-row">
+                    <div class="pin-digits mono" id="selfPin">••••••</div>
+                    <div class="pin-actions">
+                      <button class="btn btn-secondary btn-sm" id="btnCopyPin">Copy</button>
+                      <button class="btn btn-ghost btn-sm" id="btnRotatePin">Rotate</button>
+                    </div>
+                  </div>
+                  <div class="pin-hint">Enter this PIN on your other machine to pair via TLS 1.3.</div>
+                </div>
+
+                <div class="meta-grid">
+                  <div class="meta-item">
+                    <span class="meta-label">Local Wi-Fi IP</span>
+                    <span class="meta-val mono" id="selfIps">Detecting…</span>
+                  </div>
+                  <div class="meta-item">
+                    <span class="meta-label">TLS Certificate ID</span>
+                    <span class="meta-val mono" id="selfFp">—</span>
+                  </div>
+                </div>
+
+                <div class="incoming-section">
+                  <div class="section-label">Connected to This PC (<span id="incomingCount">0</span>)</div>
+                  <div id="incomingList" class="mini-list">
+                    <div class="empty-mini">No remote devices currently connected.</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">NEARBY ON LOCAL WI-FI</div>
+                    <h2>Discovered Devices</h2>
+                  </div>
+                  <div class="toolbar-group">
+                    <span class="chip" id="scanStatus">Scanning LAN…</span>
+                    <button class="btn btn-secondary btn-sm" id="btnScanLan" title="Actively probe local Wi-Fi subnet">Scan LAN</button>
+                  </div>
+                </div>
+
+                <div id="peersList" class="peers-list"></div>
+
+                <div class="divider"></div>
+                <div class="section-label">Direct IP Connect</div>
+                <div class="manual-row">
+                  <input type="text" id="manualHost" placeholder="192.168.1.50" />
+                  <input type="text" id="manualPin" placeholder="6-digit PIN" maxlength="6" class="pin-input mono" />
+                  <button class="btn btn-primary" id="btnManualConnect">Connect</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: REMOTE SCREEN -->
+        <section class="view" id="view-screen">
+          <div class="screen-toolbar" id="screenToolbar">
+            <div class="toolbar-group">
+              <span class="peer-badge" id="screenPeerName">Not Connected</span>
+              <select id="selMonitor" title="Switch remote monitor" disabled></select>
+              <select id="selQuality" title="Stream preset & resolution scale" disabled>
+                <option value="58|60|75">Game Mode (60 FPS • 75% • Low Latency)</option>
+                <option value="62|60|100">Game Native (60 FPS • 100%)</option>
+                <option value="74|30|100" selected>Balanced Desktop (30 FPS • 100%)</option>
+                <option value="88|30|100">Ultra Clarity (30 FPS • 100%)</option>
+                <option value="52|20|50">Low Bandwidth (20 FPS • 50%)</option>
+              </select>
+            </div>
+
+            <div class="toolbar-group">
+              <button class="btn btn-sm btn-secondary active-toggle" id="btnControlMode" disabled>Control: ON</button>
+              <button class="btn btn-sm btn-ghost" id="btnFpsMouse" title="Lock pointer for 3D games (Esc to release)" disabled>FPS Mouse</button>
+              <button class="btn btn-sm btn-ghost" id="btnFitMode" disabled>Fit</button>
+              <button class="btn btn-sm btn-ghost" id="btnScreenshot" title="Save remote screenshot (Ctrl+S)" disabled>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/></svg>
+              </button>
+              <button class="btn btn-sm btn-ghost" id="btnTypeText" title="Type Unicode text on remote PC" disabled>Type</button>
+              <div class="dropdown">
+                <button class="btn btn-sm btn-ghost" id="btnSpecialKeys" disabled>Keys ▾</button>
+                <div class="dropdown-menu hidden" id="specialKeysMenu">
+                  <button data-combo="MetaLeft">Windows Key</button>
+                  <button data-combo="AltLeft,Tab">Alt + Tab</button>
+                  <button data-combo="ControlLeft,ShiftLeft,Escape">Task Manager</button>
+                  <button data-combo="MetaLeft,KeyD">Show Desktop (Win+D)</button>
+                  <button data-combo="MetaLeft,KeyE">File Explorer (Win+E)</button>
+                  <button data-combo="MetaLeft,KeyL">Lock Screen (Win+L)</button>
+                  <button data-combo="ControlLeft,KeyC">Copy (Ctrl+C)</button>
+                  <button data-combo="ControlLeft,KeyV">Paste (Ctrl+V)</button>
+                </div>
+              </div>
+              <button class="btn btn-sm btn-ghost" id="btnFullscreen" title="Fullscreen (F11)" disabled>Fullscreen</button>
+              <button class="btn btn-sm btn-danger-ghost" id="btnDisconnectPeer" disabled>Disconnect</button>
+            </div>
+
+            <div class="hud-stats mono" id="hudStats">Idle • — ms • 0 KB/s</div>
+          </div>
+
+          <div class="screen-stage" id="screenStage" tabindex="0">
+            <div class="screen-placeholder" id="screenPlaceholder">
+              <div class="placeholder-orb">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              </div>
+              <div class="empty-title">No Active Remote Desktop</div>
+              <div class="empty-sub">Select your PC or laptop in <strong>Devices</strong> to view and control its screen over encrypted local Wi-Fi.</div>
+              <button class="btn btn-primary" id="btnGoDevices">Browse LAN Devices</button>
+            </div>
+
+            <canvas id="remoteCanvas" class="hidden"></canvas>
+
+            <div class="stream-banner hidden" id="streamBanner">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+              <span id="streamBannerText">Target PC screen is locked or showing a UAC prompt.</span>
+            </div>
+
+            <div class="stream-banner unstable-banner hidden" id="unstableBanner">
+              <span class="mini-spinner"></span>
+              <span>Network hiccup detected — waiting for signal…</span>
+            </div>
+
+            <div class="reconnect-overlay hidden" id="reconnectOverlay">
+              <div class="reconnect-card">
+                <div class="spinner-ring"></div>
+                <h3 id="reconnectTitle">Connection Dropped</h3>
+                <p class="muted" id="reconnectSub">Waiting for network &amp; attempting to reconnect…</p>
+                <div class="reconnect-actions">
+                  <button class="btn btn-primary btn-sm" id="btnRetryNow">Retry Now</button>
+                  <button class="btn btn-ghost btn-sm" id="btnCancelReconnect">Cancel</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="drop-overlay hidden" id="screenDropOverlay">
+              <div class="drop-overlay-box">
+                <div class="drop-icon-ring">
+                  <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                </div>
+                <div class="drop-title">Drop files or folders to send to <span id="dropTargetName">remote PC</span></div>
+                <div class="drop-sub">Streams directly to disk over TLS 1.3 with SHA-256 verification</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: FILES & DRAG-DROP -->
+        <section class="view" id="view-files">
+          <div class="files-layout">
+            <div class="card drop-panel">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">INSTANT STREAMING DROP</div>
+                  <h2>Drag & Drop</h2>
+                </div>
+                <button class="btn btn-ghost btn-sm" id="btnOpenLocalReceived">Local Folder</button>
+              </div>
+
+              <div class="dropzone" id="fileDropZone">
+                <input type="file" id="filePicker" multiple hidden />
+                <div class="dropzone-ring">
+                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                </div>
+                <div class="dropzone-title">Drop files or entire folders here</div>
+                <div class="dropzone-sub" id="dropDestLabel">Connect to a device to stream files directly into its folder</div>
+              </div>
+
+              <div class="section-label" style="margin-top:16px">Transfer Queue</div>
+              <div id="transferList" class="transfer-list">
+                <div class="empty-mini">No active transfers.</div>
+              </div>
+            </div>
+
+            <div class="card explorer-panel">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">REMOTE FILE EXPLORER</div>
+                  <h2 id="fsTitle">Connect to Browse Remote Files</h2>
+                </div>
+                <div class="toolbar-group">
+                  <button class="btn btn-ghost btn-sm" id="btnFsUp">Up</button>
+                  <button class="btn btn-ghost btn-sm" id="btnFsRefresh">Refresh</button>
+                  <button class="btn btn-secondary btn-sm" id="btnFsNewFolder">+ Folder</button>
+                </div>
+              </div>
+
+              <div class="shortcuts-bar" id="fsShortcuts"></div>
+              <div class="path-bar mono" id="fsPathBar">Not connected</div>
+              <div class="fs-list" id="fsList">
+                <div class="empty-mini">Connect to a device to browse drives and download files.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: MIC & CAMERA BRIDGE -->
+        <section class="view" id="view-media">
+          <div class="view-container">
+            <div class="page-head">
+              <div>
+                <h1>Mic & Camera Input Bridge</h1>
+                <p class="subtitle">Stream your laptop's microphone and webcam straight to your PC (or vice versa) over TLS 1.3.</p>
+              </div>
+              <button class="btn btn-secondary btn-sm" id="btnRefreshMediaDevices">Refresh Devices</button>
+            </div>
+
+            <div class="grid-2">
+              <!-- Send Side (e.g. Laptop) -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">BROADCAST FROM THIS DEVICE</div>
+                    <h2>Share My Mic & Camera</h2>
+                  </div>
+                  <span class="chip" id="mediaSendChip">Idle</span>
+                </div>
+
+                <div class="media-block">
+                  <div class="section-label">Microphone Input</div>
+                  <div class="media-row">
+                    <select id="selMicInput" style="flex:1"></select>
+                    <button class="btn btn-primary btn-sm" id="btnToggleMicSend">Share Mic</button>
+                  </div>
+                  <div class="vu-track"><div class="vu-fill" id="vuSendFill"></div></div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="media-block">
+                  <div class="section-label">Webcam Input</div>
+                  <div class="media-row">
+                    <select id="selCamInput" style="flex:1"></select>
+                    <select id="selCamRes">
+                      <option value="1280|720|24">720p (24 FPS)</option>
+                      <option value="640|480|30" selected>480p (30 FPS)</option>
+                      <option value="1920|1080|20">1080p (20 FPS)</option>
+                    </select>
+                    <button class="btn btn-primary btn-sm" id="btnToggleCamSend">Share Cam</button>
+                  </div>
+                  <div class="cam-preview-wrap" style="margin-top:12px">
+                    <video id="localCamVideo" autoplay muted playsinline class="cam-feed hidden"></video>
+                    <div class="cam-empty" id="localCamEmpty">Local camera preview appears here when sharing.</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Receive Side (e.g. Desktop PC) -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">RECEIVE ON THIS DEVICE</div>
+                    <h2>Remote Mic & Camera Feed</h2>
+                  </div>
+                  <span class="chip" id="mediaRecvChip">Waiting…</span>
+                </div>
+
+                <div class="media-block">
+                  <div class="section-label">Route Incoming Mic Audio To</div>
+                  <div class="media-row">
+                    <select id="selAudioOut" style="flex:1"></select>
+                    <button class="btn btn-secondary btn-sm" id="btnMuteRecvAudio">Audio: ON</button>
+                  </div>
+                  <div class="vu-track"><div class="vu-fill" id="vuRecvFill"></div></div>
+                  <p class="muted" style="margin-top:7px;font-size:12px">
+                    Tip: To use your laptop's mic inside Discord, Zoom, or games on your PC, install free <strong>VB-Cable</strong> and pick <em>CABLE Input</em> above.
+                  </p>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="media-block">
+                  <div class="section-label" style="display:flex;justify-content:space-between;align-items:center">
+                    <span>Incoming Remote Camera</span>
+                    <div style="display:flex;gap:6px">
+                      <button class="btn btn-ghost btn-sm" id="btnMirrorCam">Mirror</button>
+                      <button class="btn btn-secondary btn-sm" id="btnCopyObsUrl">Copy OBS / Virtual Cam URL</button>
+                    </div>
+                  </div>
+                  <div class="cam-preview-wrap" style="margin-top:8px">
+                    <canvas id="remoteCamCanvas" class="cam-feed hidden"></canvas>
+                    <div class="cam-empty" id="remoteCamEmpty">Start "Share Cam" on the connected laptop/PC to receive its live video feed here.</div>
+                  </div>
+                  <div class="path-bar mono" id="obsCamUrlBar" style="margin-top:10px;margin-bottom:0;font-size:11.5px">—</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 5: COMMON CLIPBOARD -->
+        <section class="view" id="view-clipboard">
+          <div class="view-container">
+            <div class="grid-2">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">BIDIRECTIONAL SYNC</div>
+                    <h2>Common Clipboard</h2>
+                  </div>
+                  <span class="chip chip-ok" id="clipSyncChip">Auto-Sync ON</span>
+                </div>
+                <p class="muted">Copied text and screenshots sync seamlessly across both machines in real time — even while AetherDesk runs quietly in the Windows System Tray.</p>
+
+                <div class="section-label" style="margin-top:16px">Quick Send Text or Link</div>
+                <textarea id="clipQuickText" rows="5" placeholder="Paste text, code, or a URL here and push to both clipboards instantly…"></textarea>
+                <div style="margin-top:12px; display:flex; justify-content:flex-end;">
+                  <button class="btn btn-primary" id="btnSendClipText">Push to Both Clipboards</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">LIVE HISTORY</div>
+                    <h2>Synced Items</h2>
+                  </div>
+                </div>
+                <div id="clipHistoryList" class="clip-list">
+                  <div class="empty-mini">Copy text or an image on either PC to see it here.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 6: SYNC, THEMES & SECURITY -->
+        <section class="view" id="view-security">
+          <div class="view-container">
+            <div class="page-head">
+              <div>
+                <h1>Sync Center, Themes & Security</h1>
+                <p class="subtitle">Choose exactly what stays in sync, customize your visual theme, and manage trusted devices.</p>
+              </div>
+            </div>
+
+            <!-- Theme Selector Card -->
+            <div class="card" style="margin-bottom:18px">
+              <div class="card-header" style="margin-bottom:12px">
+                <div>
+                  <div class="eyebrow">APPEARANCE</div>
+                  <h2>Workspace Theme</h2>
+                </div>
+              </div>
+              <div class="theme-grid" id="themeGrid">
+                <button class="theme-swatch" data-theme-choice="midnight">
+                  <div class="swatch-preview swatch-midnight"><span></span><span></span></div>
+                  <div class="swatch-meta">
+                    <strong>Aether Midnight</strong>
+                    <span>Obsidian & electric cyan</span>
+                  </div>
+                </button>
+                <button class="theme-swatch" data-theme-choice="ashen">
+                  <div class="swatch-preview swatch-ashen"><span></span><span></span></div>
+                  <div class="swatch-meta">
+                    <strong>Ashen Dark</strong>
+                    <span>Matte charcoal & crisp zinc</span>
+                  </div>
+                </button>
+                <button class="theme-swatch" data-theme-choice="claude-dark">
+                  <div class="swatch-preview swatch-claude-dark"><span></span><span></span></div>
+                  <div class="swatch-meta">
+                    <strong>Claude Warm Dark</strong>
+                    <span>Warm espresso & terracotta</span>
+                  </div>
+                </button>
+                <button class="theme-swatch" data-theme-choice="claude-light">
+                  <div class="swatch-preview swatch-claude-light"><span></span><span></span></div>
+                  <div class="swatch-meta">
+                    <strong>Claude Parchment</strong>
+                    <span>Warm linen paper & coral ink</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="grid-2">
+              <!-- Granular Selective Sync Controls -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">SELECTIVE SYNC CONTROLS</div>
+                    <h2>Choose What You Sync</h2>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Remote Control (Mouse & Keyboard)</div>
+                    <div class="setting-sub">Disable to allow View-Only screen sharing</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkAllowControl" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Clipboard Sync — Text & Links</div>
+                    <div class="setting-sub">Sync copied text automatically across devices</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkSyncClipText" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Clipboard Sync — Images & Screenshots</div>
+                    <div class="setting-sub">Sync copied images and snips automatically</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkSyncClipImage" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">File Drag-and-Drop & Remote Explorer</div>
+                    <div class="setting-sub">Allow sending files/folders and browsing drives</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkAllowFiles" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Microphone Audio Bridge</div>
+                    <div class="setting-sub">Allow receiving/routing remote microphone audio</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkAllowMic" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Camera Video Bridge</div>
+                    <div class="setting-sub">Allow receiving live remote webcam streams</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkAllowCam" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Auto-Accept with Valid PIN</div>
+                    <div class="setting-sub">Skip manual Approval modal when the 6-digit PIN matches</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkAutoAccept" /><span class="slider"></span></label>
+                </div>
+              </div>
+
+              <!-- Identity, Receive Folder & Trusted Devices -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <div class="eyebrow">IDENTITY & TRUST</div>
+                    <h2>Device & Trusted Peers</h2>
+                  </div>
+                </div>
+
+                <div class="setting-row" style="padding-top:0">
+                  <div>
+                    <div class="setting-title">Device Display Name</div>
+                    <div class="setting-sub">Shown on your local Wi-Fi</div>
+                  </div>
+                  <div class="inline-edit">
+                    <input type="text" id="inputDeviceName" style="width:155px" />
+                    <button class="btn btn-secondary btn-sm" id="btnSaveName">Save</button>
+                  </div>
+                </div>
+
+                <div class="setting-row">
+                  <div style="flex:1;min-width:0">
+                    <div class="setting-title">Received Files Destination</div>
+                    <div class="inline-edit" style="margin-top:6px">
+                      <input type="text" id="inputReceiveFolder" class="mono" style="flex:1;font-size:12px" />
+                      <button class="btn btn-secondary btn-sm" id="btnSaveRecFolder">Set</button>
+                      <button class="btn btn-ghost btn-sm" id="btnOpenRecFolder">Open</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="section-label" style="margin-top:14px">Pinned Trusted Devices (TOFU)</div>
+                <div id="trustedList" class="mini-list">
+                  <div class="empty-mini">No trusted devices yet.</div>
+                </div>
+
+                <div class="divider"></div>
+                <button class="btn btn-secondary btn-sm" id="btnFirewallSettings">Configure Windows LAN Firewall Rules…</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Connect PIN Modal -->
+  <div class="modal-backdrop hidden" id="connectModal">
+    <div class="modal">
+      <div class="eyebrow">ENCRYPTED TLS 1.3 PAIRING</div>
+      <h3 id="modalPeerTitle">Connect to Device</h3>
+      <p class="muted mono" id="modalPeerMeta" style="margin-bottom:12px"></p>
+      <div id="modalPinGroup">
+        <label class="meta-label">Enter 6-digit Pair PIN shown on target PC</label>
+        <input type="text" id="modalPinInput" maxlength="6" placeholder="000000" class="big-pin-input" />
+      </div>
+      <div class="modal-status hidden" id="modalStatus"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="btnModalCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnModalConfirm">Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming Approval Modal -->
+  <div class="modal-backdrop hidden" id="approvalModal">
+    <div class="modal">
+      <div class="eyebrow" style="color:var(--warn)">INCOMING CONNECTION REQUEST</div>
+      <h3 id="approvalTitle">Device wants to connect</h3>
+      <p class="muted mono" id="approvalMeta"></p>
+      <div class="modal-actions">
+        <button class="btn btn-danger-ghost" id="btnApproveDeny">Deny</button>
+        <button class="btn btn-secondary" id="btnApproveOnce">Allow Once</button>
+        <button class="btn btn-primary" id="btnApproveTrust">Trust & Allow</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Input Modal -->
+  <div class="modal-backdrop hidden" id="promptModal">
+    <div class="modal">
+      <div class="eyebrow" id="promptEyebrow">ACTION</div>
+      <h3 id="promptTitle">Input</h3>
+      <p class="muted" id="promptDesc" style="margin-bottom:10px"></p>
+      <input type="text" id="promptInput" style="width:100%" />
+      <div class="modal-actions">
+        <button class="btn btn-ghost" id="btnPromptCancel">Cancel</button>
+        <button class="btn btn-primary" id="btnPromptOK">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Command Palette Modal (Ctrl+K) -->
+  <div class="modal-backdrop hidden" id="cmdModal">
+    <div class="modal cmd-modal">
+      <div class="cmd-input-wrap">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" id="cmdInput" placeholder="Type a command, theme, or device name…" autocomplete="off" />
+        <kbd>ESC</kbd>
+      </div>
+      <div class="cmd-list" id="cmdList"></div>
+    </div>
+  </div>
+
+  <!-- Info / Diagnostics / About Modal -->
+  <div class="modal-backdrop hidden" id="infoModal">
+    <div class="modal" style="width:480px">
+      <div class="eyebrow" id="infoEyebrow">AETHERDESK</div>
+      <h3 id="infoTitle">Information</h3>
+      <div id="infoBody" class="info-body"></div>
+      <div class="modal-actions">
+        <button class="btn btn-primary" id="btnInfoClose">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="/app.js"></script>
+</body>
+</html>
