@@ -23,7 +23,7 @@ import (
 
 const (
 	AppName              = "AetherDesk"
-	AppVersion           = "1.4.0"
+	AppVersion           = "2.0.0"
 	DefaultDiscoveryPort = 47890
 	DefaultServicePort   = 47891
 )
@@ -72,32 +72,60 @@ type Config struct {
 	fingerprint string
 }
 
+// resolveDataDir stores AetherDesk config, TLS certificates, and UI profile cleanly in
+// %LOCALAPPDATA%\AetherDesk (falling back to Documents\AetherDesk\.data), NEVER cluttering
+// the folder where the user double-clicked AetherDesk.exe!
 func resolveDataDir() string {
-	exe, err := os.Executable()
-	if err == nil {
-		dir := filepath.Join(filepath.Dir(exe), "aetherdesk-data")
+	var targetDir string
+	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+		dir := filepath.Join(localAppData, "AetherDesk")
 		if err := os.MkdirAll(dir, 0700); err == nil {
-			testFile := filepath.Join(dir, ".write_test")
-			if f, err := os.Create(testFile); err == nil {
-				f.Close()
-				os.Remove(testFile)
-				return dir
+			targetDir = dir
+		}
+	}
+	if targetDir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, "Documents", "AetherDesk", ".data")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
 			}
 		}
 	}
-	if appData := os.Getenv("APPDATA"); appData != "" {
-		dir := filepath.Join(appData, "AetherDesk")
-		_ = os.MkdirAll(dir, 0700)
-		return dir
+	if targetDir == "" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			dir := filepath.Join(appData, "AetherDesk")
+			_ = os.MkdirAll(dir, 0700)
+			targetDir = dir
+		}
 	}
-	dir := filepath.Join(".", "aetherdesk-data")
-	_ = os.MkdirAll(dir, 0700)
-	return dir
+	if targetDir == "" {
+		targetDir = filepath.Join(".", "aetherdesk-data")
+		_ = os.MkdirAll(targetDir, 0700)
+	}
+
+	// Seamless one-time migration from legacy portable aetherdesk-data next to exe (without creating it!)
+	if _, err := os.Stat(filepath.Join(targetDir, "config.json")); os.IsNotExist(err) {
+		if exe, eErr := os.Executable(); eErr == nil {
+			legacyDir := filepath.Join(filepath.Dir(exe), "aetherdesk-data")
+			if _, lErr := os.Stat(filepath.Join(legacyDir, "config.json")); lErr == nil {
+				for _, name := range []string{"config.json", "cert.pem", "key.pem"} {
+					if data, rErr := os.ReadFile(filepath.Join(legacyDir, name)); rErr == nil {
+						_ = os.WriteFile(filepath.Join(targetDir, name), data, 0600)
+					}
+				}
+			}
+		}
+	}
+	return targetDir
 }
 
 func defaultReceiveFolder() string {
 	home, err := os.UserHomeDir()
 	if err == nil {
+		docs := filepath.Join(home, "Documents", "AetherDesk")
+		if err := os.MkdirAll(docs, 0755); err == nil {
+			return docs
+		}
 		dl := filepath.Join(home, "Downloads", "AetherDesk")
 		_ = os.MkdirAll(dl, 0755)
 		return dl

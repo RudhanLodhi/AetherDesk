@@ -68,7 +68,46 @@ type Server struct {
 
 type uiClient struct {
 	conn    *websocket.Conn
-	writeMu sync.Mutex
+	binCh   chan []byte
+	jsonCh  chan []byte
+	doneCh  chan struct{}
+	closeMu sync.Once
+}
+
+func newUIClient(conn *websocket.Conn) *uiClient {
+	c := &uiClient{
+		conn:   conn,
+		binCh:  make(chan []byte, 12),
+		jsonCh: make(chan []byte, 32),
+		doneCh: make(chan struct{}),
+	}
+	go c.writeLoop()
+	return c
+}
+
+func (c *uiClient) close() {
+	c.closeMu.Do(func() {
+		close(c.doneCh)
+	})
+}
+
+func (c *uiClient) writeLoop() {
+	for {
+		select {
+		case <-c.doneCh:
+			return
+		case b := <-c.jsonCh:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := c.conn.WriteMessage(websocket.TextMessage, b); err != nil {
+				return
+			}
+		case b := <-c.binCh:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			if err := c.conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
+				return
+			}
+		}
+	}
 }
 
 func (c *uiClient) sendJSON(v any) error {
@@ -76,17 +115,26 @@ func (c *uiClient) sendJSON(v any) error {
 	if err != nil {
 		return err
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return c.conn.WriteMessage(websocket.TextMessage, b)
+	select {
+	case c.jsonCh <- b:
+		return nil
+	case <-c.doneCh:
+		return fmt.Errorf("ui client closed")
+	default:
+		return nil
+	}
 }
 
 func (c *uiClient) sendBinary(b []byte) error {
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-	return c.conn.WriteMessage(websocket.BinaryMessage, b)
+	select {
+	case c.binCh <- b:
+		return nil
+	case <-c.doneCh:
+		return fmt.Errorf("ui client closed")
+	default:
+		// Non-blocking: never stall the UDP media reader goroutine if UI tab is momentarily suspended!
+		return nil
+	}
 }
 
 var uiUpgrader = websocket.Upgrader{
@@ -157,6 +205,7 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/clipboard/send", s.authMiddleware(s.handleClipboardSend))
 	mux.HandleFunc("/api/clipboard/apply", s.authMiddleware(s.handleClipboardApply))
 	mux.HandleFunc("/api/open-folder", s.authMiddleware(s.handleOpenFolder))
+	mux.HandleFunc("/api/pick-folder", s.authMiddleware(s.handlePickFolder))
 	mux.HandleFunc("/api/firewall", s.authMiddleware(s.handleFirewall))
 	mux.HandleFunc("/api/quit", s.authMiddleware(s.handleQuit))
 	mux.Handle("/", fileServer)
@@ -217,6 +266,29 @@ func (s *Server) handleFirewall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Apply bool   `json:"apply"`
+		Title string `json:"title"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	title := body.Title
+	if title == "" {
+		title = "Choose Folder for Received Files — AetherDesk"
+	}
+	dir, err := winapi.PickFolderDialog(title)
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "cancelled": err == winapi.ErrDialogCancelled, "error": err.Error()})
+		return
+	}
+	if body.Apply && dir != "" {
+		st := s.cfg.GetSettings()
+		st.ReceiveFolder = dir
+		s.cfg.UpdateSettings(st)
+	}
+	writeJSON(w, map[string]any{"ok": true, "path": dir})
 }
 
 func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
@@ -468,7 +540,7 @@ func (s *Server) handleUIWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	uc := &uiClient{conn: conn}
+	uc := newUIClient(conn)
 	s.uiMu.Lock()
 	s.uiClients[uc] = true
 	s.uiMu.Unlock()
@@ -477,6 +549,7 @@ func (s *Server) handleUIWS(w http.ResponseWriter, r *http.Request) {
 		s.uiMu.Lock()
 		delete(s.uiClients, uc)
 		s.uiMu.Unlock()
+		uc.close()
 		_ = conn.Close()
 	}()
 
