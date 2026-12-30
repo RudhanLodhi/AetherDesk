@@ -287,7 +287,12 @@
       } catch (_) {}
     };
 
-    ws.onclose = () => setTimeout(connectLocalWS, 1500);
+    ws.onclose = () => {
+      if (!activePeer && !reconnecting) {
+        $("connStatusPill").innerHTML = `<span class="pulse-dot offline" style="background:var(--danger)"></span><span>Service Offline</span>`;
+      }
+      setTimeout(connectLocalWS, 1500);
+    };
   }
 
   function sendWS(type, payload) {
@@ -421,6 +426,19 @@
     } catch (_) {}
   }
 
+  // Re-add missing heading rules safely if style.css edit replaced them
+  // (No JS needed — checked below!)
+  function setHudStats(text, rttMs) {
+    $("hudStatsText").textContent = text;
+    const bars = $("sigBars");
+    bars.className = "sig-bars";
+    if (rttMs !== null && rttMs !== undefined) {
+      if (rttMs < 25) bars.classList.add("good");
+      else if (rttMs < 65) bars.classList.add("mid");
+      else bars.classList.add("poor");
+    }
+  }
+
   setInterval(() => {
     if (!activePeer || reconnecting) return;
     const now = performance.now();
@@ -430,9 +448,8 @@
     frameCount = 0; bytesInSec = 0; lastHudTime = now;
     const rtt = lastRttMs !== null ? `${lastRttMs} ms` : "— ms";
     const label = fps === 0 ? "Idle" : `${fps} FPS`;
-    $("hudStats").textContent = `${label} • ${rtt} • ${kbps} KB/s`;
+    setHudStats(`${label} • ${rtt} • ${kbps} KB/s`, lastRttMs);
 
-    // Show non-destructive "network hiccup" spinner if no pong/frame for 4.5s
     if (lastPeerActivity > 0 && now - lastPeerActivity > 4500) {
       $("unstableBanner").classList.remove("hidden");
     }
@@ -571,7 +588,7 @@
       canvas.classList.add("hidden");
       $("streamBanner").classList.add("hidden");
       $("screenPlaceholder").classList.remove("hidden");
-      $("hudStats").textContent = "Idle • — ms • 0 KB/s";
+      setHudStats("Idle • — ms • 0 KB/s", null);
       $("fsTitle").textContent = "Connect to Browse Remote Files";
       $("fsList").innerHTML = `<div class="empty-mini">Connect to a device to browse drives and download files.</div>`;
       $("fsShortcuts").innerHTML = "";
@@ -885,6 +902,14 @@
     if (!params.get("theme") && st.theme && document.documentElement.getAttribute("data-theme") !== st.theme) {
       applyTheme(st.theme, false);
     }
+    const discOn = st.discoveryEnabled !== false;
+    $("chkDiscoveryEnabled").checked = discOn;
+    $("btnToggleDiscovery").classList.toggle("on", discOn);
+    $("discoveryPillText").textContent = discOn ? "Discovery: ON" : "Discovery: OFF";
+    $("btnScanLan").disabled = !discOn;
+    $("selfDiscChip").className = discOn ? "chip chip-ok" : "chip";
+    $("selfDiscChip").innerHTML = discOn ? `<span class="chip-dot"></span>Discoverable` : `Discovery OFF`;
+
     $("chkAllowControl").checked = st.allowRemoteControl;
     $("chkSyncClipText").checked = st.syncClipboardText;
     $("chkSyncClipImage").checked = st.syncClipboardImage;
@@ -903,23 +928,32 @@
   }
 
   function renderPeers() {
-    const peers = state.discoveredPeers || [];
+    const discOn = !state || state.settings.discoveryEnabled !== false;
+    const peers = discOn ? (state.discoveredPeers || []) : [];
     const navBadge = $("navPeerCount");
     navBadge.textContent = peers.length;
     navBadge.classList.toggle("hidden", peers.length === 0);
-    $("scanStatus").textContent = peers.length ? `${peers.length} found on LAN` : "Scanning LAN…";
+    $("scanStatus").textContent = !discOn ? "Discovery OFF" : (peers.length ? `${peers.length} found on LAN` : "Passive Listen");
 
-    const sig = JSON.stringify(peers.map((p) => [p.deviceId, p.deviceName, p.ip, p.port, p.trusted, p.shortFingerprint]));
+    const sig = `${discOn}|` + JSON.stringify(peers.map((p) => [p.deviceId, p.deviceName, p.ip, p.port, p.trusted, p.shortFingerprint]));
     if (sig === lastPeersSig) return;
     lastPeersSig = sig;
 
     const list = $("peersList");
+    if (!discOn) {
+      list.innerHTML = `
+        <div class="radar-empty">
+          <div class="empty-title">LAN Discovery is Turned Off</div>
+          <div class="empty-sub">No background broadcasting or scanning is running. Toggle <strong>Discovery: ON</strong> above or connect directly by IP below.</div>
+        </div>`;
+      return;
+    }
     if (!peers.length) {
       list.innerHTML = `
         <div class="radar-empty">
           <div class="radar-rings">${SVG.radar}</div>
-          <div class="empty-title">Listening for AetherDesk on Wi-Fi…</div>
-          <div class="empty-sub">Run <code>AetherDesk.exe</code> on your other PC or laptop. Devices appear here automatically — no internet required.</div>
+          <div class="empty-title">Listening for AetherDesk on LAN…</div>
+          <div class="empty-sub">Run <code>AetherDesk.exe</code> on your other PC/laptop, or click <strong>Scan LAN</strong> to check ARP neighbors.</div>
         </div>`;
       return;
     }
@@ -1816,6 +1850,28 @@
   $("btnCopyPin").onclick = copyOwnPIN;
   $("railPinCard").onclick = copyOwnPIN;
   $("btnRotatePin").onclick = rotateOwnPIN;
+  $("btnCustomPin").onclick = () => {
+    openPromptModal("SECURITY", "Set Custom 6-Digit PIN", "Choose your own 6-digit numeric pairing PIN.", "e.g. 246810", async (pin) => {
+      if (!/^\d{6}$/.test(pin)) return toast("PIN must be exactly 6 digits", "err");
+      const res = await api("/api/pin/set", { method: "POST", json: { pin } });
+      $("selfPin").textContent = res.pin;
+      $("railPinVal").textContent = res.pin;
+      toast(`Custom PIN (${res.pin}) saved`);
+    });
+  };
+  $("btnCopyIp").onclick = () => {
+    const ip = state && state.self && state.self.localIps && state.self.localIps[0];
+    if (!ip) return toast("No local IP detected", "err");
+    navigator.clipboard.writeText(ip).catch(() => {});
+    toast(`Copied local IP (${ip})`);
+  };
+  $("btnToggleDiscovery").onclick = async () => {
+    if (!state) return;
+    const nextVal = !(state.settings.discoveryEnabled !== false);
+    $("chkDiscoveryEnabled").checked = nextVal;
+    await saveSettings();
+    toast(nextVal ? "LAN Discovery turned ON" : "LAN Discovery turned OFF (zero background traffic)");
+  };
   $("btnKillSwitch").onclick = triggerKillSwitch;
   $("btnDiagnosticsQuick").onclick = runFirewallHelper;
   $("btnFirewallSettings").onclick = runFirewallHelper;
@@ -1841,6 +1897,7 @@
     if (!state) return;
     const next = {
       ...state.settings,
+      discoveryEnabled: $("chkDiscoveryEnabled").checked,
       allowRemoteControl: $("chkAllowControl").checked,
       syncClipboardText: $("chkSyncClipText").checked,
       syncClipboardImage: $("chkSyncClipImage").checked,
@@ -1856,7 +1913,7 @@
     toast("Sync & security preferences saved");
     refreshState();
   }
-  ["chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "chkAllowMic", "chkAllowCam", "chkAutoAccept"].forEach((id) => {
+  ["chkDiscoveryEnabled", "chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "chkAllowMic", "chkAllowCam", "chkAutoAccept"].forEach((id) => {
     $(id).addEventListener("change", saveSettings);
   });
   $("btnSaveRecFolder").onclick = saveSettings;
