@@ -69,7 +69,8 @@
             <button class="menu-trigger" data-menu="tools">Tools</button>
             <div class="menu-dropdown hidden" id="menu-tools">
               <button data-action="type-text"><span>Type Text on Remote PC…</span></button>
-              <button data-action="toggle-fps-mouse"><span>Toggle 3D Game Pointer Lock</span></button>
+              <button data-action="toggle-fps-mouse"><span>Toggle FPS Mode (Mouse + Keyboard)</span><kbd>Esc+~</kbd></button>
+              <button data-action="toggle-key-lock"><span>Capture System Keys (Win / Alt+Tab)</span></button>
               <div class="menu-sep"></div>
               <button data-action="combo-win"><span>Send Windows Key</span></button>
               <button data-action="combo-alttab"><span>Send Alt + Tab</span></button>
@@ -255,6 +256,7 @@
                   <input type="text" id="manualHost" placeholder="192.168.1.50" />
                   <input type="text" id="manualPin" placeholder="6-digit PIN" maxlength="6" class="pin-input mono" />
                   <button class="btn btn-primary" id="btnManualConnect">Connect</button>
+                  <button class="btn btn-secondary" id="btnManualFiles" title="Connect for file transfer only (no screen stream)">Files</button>
                 </div>
               </div>
             </div>
@@ -279,7 +281,8 @@
             <div class="toolbar-group">
               <button class="btn btn-sm btn-secondary active-toggle" id="btnControlMode" disabled>Control: ON</button>
               <button class="btn btn-sm btn-ghost" id="btnRemoteAudio" title="Stream &amp; hear audio playing on the remote PC" disabled>Audio: OFF</button>
-              <button class="btn btn-sm btn-ghost" id="btnFpsMouse" title="Lock pointer for 3D games (Esc to release)" disabled>FPS Mouse</button>
+              <button class="btn btn-sm btn-ghost" id="btnFpsMouse" title="FPS Mode: Fullscreen + Raw Mouse + Full Keyboard Sync (Exit: Esc + ~)" disabled>FPS Mode</button>
+              <button class="btn btn-sm btn-ghost" id="btnKeyLock" title="Capture Windows &amp; Alt+Tab shortcuts for remote PC (Fullscreen)" disabled>Keys Lock</button>
               <button class="btn btn-sm btn-ghost" id="btnFitMode" disabled>Fit</button>
               <button class="btn btn-sm btn-ghost" id="btnScreenshot" title="Save remote screenshot (Ctrl+S)" disabled>
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3Z"/><circle cx="12" cy="13" r="3"/></svg>
@@ -319,6 +322,11 @@
             </div>
 
             <canvas id="remoteCanvas" class="hidden"></canvas>
+
+            <div class="fps-hud-pill hidden" id="fpsHudPill">
+              <span class="fps-dot"></span>
+              <span id="fpsHudText">FPS Mode Active — Full Mouse &amp; Keyboard Synced • Press <strong>Esc + ~</strong> to Exit</span>
+            </div>
 
             <div class="stream-banner hidden" id="streamBanner">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
@@ -363,7 +371,15 @@
                   <div class="eyebrow">INSTANT STREAMING DROP</div>
                   <h2>Drag & Drop</h2>
                 </div>
-                <button class="btn btn-ghost btn-sm" id="btnOpenLocalReceived">Local Folder</button>
+                <div class="toolbar-group">
+                  <button class="btn btn-secondary btn-sm" id="btnPickReceiveFolder" title="Choose where incoming files are saved on this PC">Save Folder…</button>
+                  <button class="btn btn-ghost btn-sm" id="btnOpenLocalReceived">Open</button>
+                </div>
+              </div>
+
+              <div class="receive-folder-bar">
+                <span class="meta-label">Incoming files save to:</span>
+                <span class="mono receive-folder-path" id="receiveFolderDisplay">—</span>
               </div>
 
               <div class="dropzone" id="fileDropZone">
@@ -699,6 +715,7 @@
                     <div class="setting-title">Received Files Destination</div>
                     <div class="inline-edit" style="margin-top:6px">
                       <input type="text" id="inputReceiveFolder" class="mono" style="flex:1;font-size:12px" />
+                      <button class="btn btn-secondary btn-sm" id="btnBrowseRecFolder">Browse…</button>
                       <button class="btn btn-secondary btn-sm" id="btnSaveRecFolder">Set</button>
                       <button class="btn btn-ghost btn-sm" id="btnOpenRecFolder">Open</button>
                     </div>

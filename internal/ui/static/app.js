@@ -6,8 +6,14 @@
   let ws = null;
   let state = null;
   let activePeer = null;
+  let connectMode = "desktop"; // "desktop" or "files"
+  let streamActive = false;
   let controlEnabled = true;
   let fitMode = true;
+  let fpsModeActive = false;
+  let keysLocked = false;
+  let fpsHudTimer = null;
+  let heldKeysLocal = new Set();
   let currentRemotePath = "";
   let currentParentPath = "";
   let pendingConnectTarget = null;
@@ -160,10 +166,13 @@
 
   function switchTab(tabName) {
     releaseAllRemoteInputs();
+    if (fpsModeActive && tabName !== "screen") exitFPSMode(true);
     document.querySelectorAll(".nav-item").forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tabName}`));
     if (tabName === "screen" && activePeer) {
-      startStream(true);
+      if (connectMode !== "files" || streamActive) {
+        startStream(true);
+      }
       $("screenStage").focus();
     }
     if (tabName === "files" && activePeer && $("fsList").children.length <= 1) {
@@ -240,7 +249,8 @@
       case "fullscreen": toggleFullscreen(); break;
       case "cmd-palette": openCommandPalette(); break;
       case "type-text": openTypeTextModal(); break;
-      case "toggle-fps-mouse": togglePointerLock(); break;
+      case "toggle-fps-mouse": toggleFPSMode(); break;
+      case "toggle-key-lock": toggleKeyLock(); break;
       case "combo-win": sendRemoteCombo(["MetaLeft"]); break;
       case "combo-alttab": sendRemoteCombo(["AltLeft", "Tab"]); break;
       case "combo-taskmgr": sendRemoteCombo(["ControlLeft", "ShiftLeft", "Escape"]); break;
@@ -252,15 +262,46 @@
     }
   }
 
+  function isRemoteKeyboardTarget() {
+    if (!activePeer || !controlEnabled) return false;
+    if (fpsModeActive || document.pointerLockElement === canvas) return true;
+    if (!$("view-screen").classList.contains("active")) return false;
+    // Do not hijack keys if a modal is open or user is typing in an input/select/textarea
+    const modals = ["cmdModal", "infoModal", "promptModal", "connectModal", "approvalModal"];
+    for (const id of modals) {
+      if (!$(id).classList.contains("hidden")) return false;
+    }
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT")) return false;
+    return true;
+  }
+
   window.addEventListener("keydown", (e) => {
-    const inRemoteCanvas = (document.activeElement === $("screenStage") || document.pointerLockElement === canvas) && activePeer && controlEnabled;
+    heldKeysLocal.add(e.code);
+
+    // FPS Mode Exit Combo: Esc + ~ (Backquote) pressed together!
+    if (fpsModeActive) {
+      const hasEsc = heldKeysLocal.has("Escape") || e.code === "Escape";
+      const hasTilde = heldKeysLocal.has("Backquote") || e.code === "Backquote";
+      if (hasEsc && hasTilde) {
+        e.preventDefault();
+        exitFPSMode(false);
+        return;
+      }
+      // Forward ALL keys (including Escape, WASD, Win, Tab, Space, Shift) straight to the remote game!
+      e.preventDefault();
+      sendWS("input_key", { code: e.code, down: true });
+      return;
+    }
+
+    const inRemoteCanvas = isRemoteKeyboardTarget();
     if (e.key === "Escape") {
       if (!$("cmdModal").classList.contains("hidden")) { $("cmdModal").classList.add("hidden"); return; }
       if (!$("infoModal").classList.contains("hidden")) { $("infoModal").classList.add("hidden"); return; }
       if (!$("promptModal").classList.contains("hidden")) { $("promptModal").classList.add("hidden"); return; }
       if (!$("connectModal").classList.contains("hidden")) { cancelConnectModal(); return; }
       closeAllMenus();
-      return;
+      if (!inRemoteCanvas) return;
     }
     if (e.ctrlKey && e.key.toLowerCase() === "k" && !inRemoteCanvas) { e.preventDefault(); openCommandPalette(); return; }
     if (inRemoteCanvas) return;
@@ -668,7 +709,9 @@
         stopAutoReconnect();
         lastPeerActivity = performance.now();
         setActivePeer(res.peer);
-        startStream(true);
+        if (connectMode !== "files" || streamActive) {
+          startStream(true);
+        }
         if (remoteAudioEnabled) {
           sendWS("audio_config", { enabled: true });
           updateRemoteAudioButton();
@@ -694,6 +737,7 @@
 
   function startStream(forceKeyframe = true) {
     if (!activePeer) return;
+    streamActive = true;
     const parts = $("selQuality").value.split("|").map(Number);
     const q = parts[0] || 65;
     const fps = parts[1] || 60;
@@ -715,7 +759,7 @@
   }
 
   function setScreenControlsEnabled(enabled) {
-    ["selMonitor", "selQuality", "btnControlMode", "btnRemoteAudio", "btnFpsMouse", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
+    ["selMonitor", "selQuality", "btnControlMode", "btnRemoteAudio", "btnFpsMouse", "btnKeyLock", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
       $(id).disabled = !enabled;
     });
   }
@@ -743,7 +787,17 @@
 
       controlEnabled = peer.capabilities ? peer.capabilities.canControl : true;
       updateControlButton();
+      if (connectMode === "files" && !streamActive) {
+        $("screenPlaceholder").querySelector(".empty-title").textContent = `Connected to ${peer.deviceName} (Files Only)`;
+        $("screenPlaceholder").querySelector(".empty-sub").textContent = "Screen streaming is paused to save Wi-Fi bandwidth for file transfers.";
+        $("btnGoDevices").textContent = "Start Remote Screen";
+        $("btnGoDevices").onclick = () => { connectMode = "desktop"; startStream(true); $("screenStage").focus(); };
+      }
     } else {
+      streamActive = false;
+      connectMode = "desktop";
+      if (fpsModeActive) exitFPSMode(true);
+      if (keysLocked) unlockSystemKeys();
       lastRttMs = null;
       lastLossPct = 0;
       activeTransport = "TCP";
@@ -761,6 +815,10 @@
       canvas.classList.add("hidden");
       $("streamBanner").classList.add("hidden");
       $("screenPlaceholder").classList.remove("hidden");
+      $("screenPlaceholder").querySelector(".empty-title").textContent = "No Active Remote Desktop";
+      $("screenPlaceholder").querySelector(".empty-sub").innerHTML = "Select your PC or laptop in <strong>Devices</strong> to view and control its screen over encrypted local Wi-Fi.";
+      $("btnGoDevices").textContent = "Browse LAN Devices";
+      $("btnGoDevices").onclick = () => switchTab("devices");
       setHudStats("Idle • — ms • 0 KB/s", null);
       $("fsTitle").textContent = "Connect to Browse Remote Files";
       $("fsList").innerHTML = `<div class="empty-mini">Connect to a device to browse drives and download files.</div>`;
@@ -1207,6 +1265,10 @@
 
     if (document.activeElement !== $("inputDeviceName")) $("inputDeviceName").value = self.deviceName;
     if (document.activeElement !== $("inputReceiveFolder")) $("inputReceiveFolder").value = state.settings.receiveFolder;
+    if ($("receiveFolderDisplay")) {
+      $("receiveFolderDisplay").textContent = state.settings.receiveFolder || "Documents\\AetherDesk";
+      $("receiveFolderDisplay").title = state.settings.receiveFolder || "";
+    }
 
     const st = state.settings;
     if (!params.get("theme") && st.theme && document.documentElement.getAttribute("data-theme") !== st.theme) {
@@ -1285,9 +1347,13 @@
             <div class="peer-meta mono">${escapeHtml(p.ip)}:${p.port} • TLS ${escapeHtml(p.shortFingerprint)}</div>
           </div>
         </div>
-        <button class="btn btn-primary btn-sm">Connect</button>
+        <div class="peer-actions">
+          <button class="btn btn-secondary btn-sm btn-peer-files" title="Connect for Files &amp; Drop only (no screen stream)">Files</button>
+          <button class="btn btn-primary btn-sm btn-peer-connect">Connect</button>
+        </div>
       `;
-      card.querySelector("button").onclick = () => openConnectModal(p);
+      card.querySelector(".btn-peer-files").onclick = () => openConnectModal(p, "files");
+      card.querySelector(".btn-peer-connect").onclick = () => openConnectModal(p, "desktop");
       list.appendChild(card);
     });
   }
@@ -1388,10 +1454,11 @@
   }
 
   // --- Connect & Approval Modals ---
-  function openConnectModal(peer) {
+  function openConnectModal(peer, mode = "desktop") {
     pendingConnectTarget = peer;
-    $("modalPeerTitle").textContent = `Connect to ${peer.deviceName}`;
-    $("modalPeerMeta").textContent = `${peer.ip}:${peer.port}${peer.shortFingerprint ? " • TLS " + peer.shortFingerprint : ""}`;
+    connectMode = mode || "desktop";
+    $("modalPeerTitle").textContent = connectMode === "files" ? `File Transfer — ${peer.deviceName}` : `Connect to ${peer.deviceName}`;
+    $("modalPeerMeta").textContent = `${peer.ip}:${peer.port}${peer.shortFingerprint ? " • TLS " + peer.shortFingerprint : ""}${connectMode === "files" ? " • Files Only" : ""}`;
     $("modalPinInput").value = "";
     $("modalStatus").classList.add("hidden");
     $("modalPinGroup").classList.toggle("hidden", !!peer.trusted);
@@ -1438,8 +1505,14 @@
         deviceName: res.peer.deviceName,
       };
       setActivePeer(res.peer);
-      toast(`Connected to ${res.peer.deviceName}`);
-      switchTab("screen");
+      if (connectMode === "files") {
+        toast(`Connected to ${res.peer.deviceName} (Files Only — screen stream off)`);
+        switchTab("files");
+        loadRemoteDir("");
+      } else {
+        toast(`Connected to ${res.peer.deviceName}`);
+        switchTab("screen");
+      }
     } catch (e) {
       if (e.name !== "AbortError") $("modalStatus").textContent = e.message;
     } finally {
@@ -1452,18 +1525,19 @@
   $("btnModalConfirm").onclick = performConnect;
   $("modalPinInput").addEventListener("keydown", (e) => { if (e.key === "Enter") performConnect(); });
 
-  function triggerManualConnect() {
+  function triggerManualConnect(mode = "desktop") {
     const host = $("manualHost").value.trim();
     const pin = $("manualPin").value.trim();
     if (!host) return toast("Enter an IP address first", "err");
     pendingConnectTarget = { ip: host, port: 47891, deviceName: host, fingerprint: "", trusted: false };
     $("modalPinInput").value = pin;
-    openConnectModal(pendingConnectTarget);
+    openConnectModal(pendingConnectTarget, mode);
     if (pin.length === 6) performConnect();
   }
-  $("btnManualConnect").onclick = triggerManualConnect;
-  $("manualHost").addEventListener("keydown", (e) => { if (e.key === "Enter") triggerManualConnect(); });
-  $("manualPin").addEventListener("keydown", (e) => { if (e.key === "Enter") triggerManualConnect(); });
+  $("btnManualConnect").onclick = () => triggerManualConnect("desktop");
+  $("btnManualFiles").onclick = () => triggerManualConnect("files");
+  $("manualHost").addEventListener("keydown", (e) => { if (e.key === "Enter") triggerManualConnect("desktop"); });
+  $("manualPin").addEventListener("keydown", (e) => { if (e.key === "Enter") triggerManualConnect("desktop"); });
 
   function showApprovalModal(req) {
     pendingApprovalId = req.id;
@@ -1492,17 +1566,117 @@
     };
   }
 
-  function togglePointerLock() {
-    if (!activePeer || !controlEnabled) return toast("Connect with Remote Control enabled first", "err");
-    if (document.pointerLockElement === canvas) document.exitPointerLock();
-    else canvas.requestPointerLock();
+  function showFpsHud(html, durationMs = 4500) {
+    $("fpsHudText").innerHTML = html;
+    $("fpsHudPill").classList.remove("hidden");
+    clearTimeout(fpsHudTimer);
+    if (durationMs > 0) {
+      fpsHudTimer = setTimeout(() => $("fpsHudPill").classList.add("hidden"), durationMs);
+    }
   }
-  $("btnFpsMouse").onclick = togglePointerLock;
+
+  async function lockSystemKeys() {
+    if (navigator.keyboard && navigator.keyboard.lock) {
+      try {
+        await navigator.keyboard.lock(); // Captures Win, Alt+Tab, Escape, Ctrl+W, etc.
+        keysLocked = true;
+        $("btnKeyLock").classList.add("active-toggle");
+        $("btnKeyLock").textContent = "Keys: LOCKED";
+        return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function unlockSystemKeys() {
+    if (navigator.keyboard && navigator.keyboard.unlock) {
+      try { navigator.keyboard.unlock(); } catch (_) {}
+    }
+    keysLocked = false;
+    $("btnKeyLock").classList.remove("active-toggle");
+    $("btnKeyLock").textContent = "Keys Lock";
+  }
+
+  async function toggleKeyLock() {
+    if (!activePeer || !controlEnabled) return toast("Connect with Remote Control enabled first", "err");
+    if (keysLocked) {
+      unlockSystemKeys();
+      toast("System shortcuts restored to local PC");
+      $("screenStage").focus();
+      return;
+    }
+    const el = $("view-screen");
+    if (!document.fullscreenElement) {
+      try { await el.requestFullscreen(); } catch (_) {}
+    }
+    const ok = await lockSystemKeys();
+    $("screenStage").focus();
+    if (ok) {
+      showFpsHud("System Keys Captured (Win, Alt+Tab, Esc → Remote PC) • Hold <strong>Esc</strong> to exit fullscreen", 4200);
+    } else {
+      toast("Fullscreen entered (Keyboard Lock requires Chromium/Edge fullscreen)", "err");
+    }
+  }
+  $("btnKeyLock").onclick = () => { $("btnKeyLock").blur(); toggleKeyLock(); };
+
+  async function enterFPSMode() {
+    if (!activePeer || !controlEnabled) return toast("Connect with Remote Control enabled first", "err");
+    const el = $("view-screen");
+    if (!el.classList.contains("active")) switchTab("screen");
+    if (!document.fullscreenElement) {
+      try { await el.requestFullscreen(); } catch (_) {}
+    }
+    await lockSystemKeys();
+    try {
+      const p = canvas.requestPointerLock({ unadjustedMovement: true });
+      if (p && p.catch) await p.catch(() => canvas.requestPointerLock());
+    } catch (_) {
+      try { canvas.requestPointerLock(); } catch (_) {}
+    }
+    fpsModeActive = true;
+    $("btnFpsMouse").classList.add("active-toggle");
+    $("btnFpsMouse").textContent = "FPS Mode: ON";
+    $("screenStage").focus();
+    showFpsHud("FPS Mode Active — Full Mouse &amp; Keyboard Synced • Press <strong>Esc + ~</strong> to Exit", 5000);
+  }
+
+  function exitFPSMode(silent = false) {
+    fpsModeActive = false;
+    heldKeysLocal.clear();
+    releaseAllRemoteInputs();
+    unlockSystemKeys();
+    if (document.pointerLockElement === canvas) {
+      try { document.exitPointerLock(); } catch (_) {}
+    }
+    $("btnFpsMouse").classList.remove("active-toggle");
+    $("btnFpsMouse").textContent = "FPS Mode";
+    $("fpsHudPill").classList.add("hidden");
+    if (!silent) toast("Exited FPS Mode");
+  }
+
+  function toggleFPSMode() {
+    if (fpsModeActive) exitFPSMode(false);
+    else enterFPSMode();
+  }
+  $("btnFpsMouse").onclick = () => { $("btnFpsMouse").blur(); toggleFPSMode(); };
+
   document.addEventListener("pointerlockchange", () => {
     const locked = document.pointerLockElement === canvas;
-    $("btnFpsMouse").classList.toggle("active-toggle", locked);
-    $("btnFpsMouse").textContent = locked ? "FPS Lock: ON" : "FPS Mouse";
-    if (locked) toast("3D Game Pointer Lock active — press Esc to release");
+    if (!locked && fpsModeActive) {
+      exitFPSMode(true);
+    } else if (locked && !fpsModeActive) {
+      $("btnFpsMouse").classList.add("active-toggle");
+      $("btnFpsMouse").textContent = "FPS Mode: ON";
+    }
+  });
+
+  document.addEventListener("fullscreenchange", () => {
+    if (document.fullscreenElement === $("view-screen")) {
+      $("screenStage").focus();
+    } else {
+      if (fpsModeActive) exitFPSMode(true);
+      else if (keysLocked) unlockSystemKeys();
+    }
   });
 
   canvas.addEventListener("mousemove", (e) => {
@@ -1552,18 +1726,21 @@
   }, { passive: false });
 
   const forwardKey = (down) => (e) => {
-    if (!activePeer || !controlEnabled) return;
-    if (document.activeElement !== $("screenStage") && document.pointerLockElement !== canvas) return;
-    if (document.pointerLockElement === canvas && e.code === "Escape") return; // let browser exit lock
+    if (!down) heldKeysLocal.delete(e.code);
+    if (fpsModeActive && down) return; // Already handled in top-level keydown (incl. Esc+~ exit!)
+    if (!isRemoteKeyboardTarget()) return;
     e.preventDefault();
     sendWS("input_key", { code: e.code, down });
   };
   window.addEventListener("keydown", forwardKey(true));
   window.addEventListener("keyup", forwardKey(false));
-  window.addEventListener("blur", releaseAllRemoteInputs);
+  window.addEventListener("blur", () => {
+    heldKeysLocal.clear();
+    releaseAllRemoteInputs();
+  });
 
-  $("selMonitor").onchange = () => startStream(true);
-  $("selQuality").onchange = () => startStream(true);
+  $("selMonitor").onchange = () => { $("selMonitor").blur(); startStream(true); $("screenStage").focus(); };
+  $("selQuality").onchange = () => { $("selQuality").blur(); startStream(true); $("screenStage").focus(); };
   $("btnControlMode").onclick = () => {
     controlEnabled = !controlEnabled;
     if (!controlEnabled) releaseAllRemoteInputs();
@@ -1602,10 +1779,10 @@
     const el = $("view-screen");
     if (!document.fullscreenElement) {
       if (!el.classList.contains("active")) switchTab("screen");
-      el.requestFullscreen().catch(() => {});
+      el.requestFullscreen().then(() => $("screenStage").focus()).catch(() => {});
     } else document.exitFullscreen().catch(() => {});
   }
-  $("btnFullscreen").onclick = toggleFullscreen;
+  $("btnFullscreen").onclick = () => { $("btnFullscreen").blur(); toggleFullscreen(); };
 
   function saveRemoteScreenshot() {
     if (!activePeer || canvas.classList.contains("hidden")) return toast("Connect to a remote screen first", "err");
@@ -2096,7 +2273,9 @@
     { label: "Theme: Ashen Dark", kbd: "Theme", run: () => runAppAction("theme-ashen") },
     { label: "Theme: Claude Warm Dark", kbd: "Theme", run: () => runAppAction("theme-claude-dark") },
     { label: "Theme: Claude Parchment Light", kbd: "Theme", run: () => runAppAction("theme-claude-light") },
-    { label: "Toggle 3D Game Pointer Lock (FPS Mouse)", kbd: "", run: togglePointerLock },
+    { label: "Toggle FPS Mode (Full Mouse + Keyboard Sync)", kbd: "Esc+~", run: toggleFPSMode },
+    { label: "Capture System Keys (Win / Alt+Tab → Remote PC)", kbd: "", run: toggleKeyLock },
+    { label: "Choose Save Folder for Received Files…", kbd: "", run: pickReceiveFolder },
     { label: "Host: Take Back / Toggle Remote Control", kbd: "Ctrl+Alt+P", run: toggleHostControl },
     { label: "Copy My 6-Digit Pair PIN", kbd: "Ctrl+Shift+P", run: copyOwnPIN },
     { label: "Open Local Received Files Folder", kbd: "Ctrl+O", run: () => runAppAction("open-received") },
@@ -2153,17 +2332,19 @@
       <div class="info-kv"><span>Open Received Files Folder</span><kbd>Ctrl + O</kbd></div>
       <div class="info-kv"><span>Save Remote Screenshot</span><kbd>Ctrl + S</kbd></div>
       <div class="info-kv"><span>Toggle Fullscreen</span><kbd>F11</kbd></div>
+      <div class="info-kv"><span>Exit FPS Mode (Mouse + Keyboard Lock)</span><kbd>Esc + ~</kbd></div>
       <div class="info-kv"><span>Host Take Back / Toggle Control (Global)</span><kbd>Ctrl + Alt + P</kbd></div>
       <div class="info-kv"><span>Disconnect All Sessions</span><kbd>Ctrl + Shift + D</kbd></div>
     `);
   }
 
   function showAboutModal() {
-    showInfoModal("ABOUT", `AetherDesk v${escapeHtml(state && state.app ? state.app.version : "1.2.0")}`, `
-      <p>Single-executable local Wi-Fi desktop, gaming, mic/camera, clipboard, and drag-and-drop workspace for Windows.</p>
-      <div class="info-kv"><span>Transport Security</span><strong class="mono">TLS 1.3 + ECDSA P-256</strong></div>
-      <div class="info-kv"><span>Video Pipeline</span><strong class="mono">Direct BGRA→YCbCr 8-Core Parallel</strong></div>
-      <div class="info-kv"><span>Media Bridge</span><strong class="mono">48kHz PCM Mic + Live MJPEG Cam</strong></div>
+    showInfoModal("ABOUT", `AetherDesk v${escapeHtml(state && state.app ? state.app.version : "2.0.0")}`, `
+      <p>Single-executable local Wi-Fi desktop, gaming, audio, mic/camera, clipboard, and multi-GB file transfer workspace for Windows.</p>
+      <div class="info-kv"><span>Control Plane Security</span><strong class="mono">TLS 1.3 + ECDSA P-256 (TOFU)</strong></div>
+      <div class="info-kv"><span>Media Plane Transport</span><strong class="mono">Direct UDP + Instant PLI + ABR</strong></div>
+      <div class="info-kv"><span>Video / Audio Codecs</span><strong class="mono">MF H.264 WebCodecs + 4:1 ADPCM</strong></div>
+      <div class="info-kv"><span>Game Input Engine</span><strong class="mono">Hardware Scan Codes + 1ms Timer</strong></div>
     `);
   }
 
@@ -2219,6 +2400,21 @@
     await api("/api/clipboard/send", { method: "POST", json: { text } });
     $("clipQuickText").value = ""; toast("Pushed to both clipboards");
   };
+  async function pickReceiveFolder() {
+    try {
+      const res = await api("/api/pick-folder", { method: "POST", json: { apply: true, title: "Choose Where Incoming Files Are Saved" } });
+      if (res.ok && res.path) {
+        toast(`Incoming files will now save to: ${res.path}`);
+        refreshState();
+      } else if (!res.cancelled && res.error) {
+        toast("Folder picker error: " + res.error, "err");
+      }
+    } catch (e) {
+      toast("Folder picker failed: " + e.message, "err");
+    }
+  }
+  $("btnPickReceiveFolder").onclick = pickReceiveFolder;
+  $("btnBrowseRecFolder").onclick = pickReceiveFolder;
   $("btnOpenLocalReceived").onclick = () => api("/api/open-folder", { method: "POST", json: {} });
   $("btnOpenRecFolder").onclick = () => api("/api/open-folder", { method: "POST", json: {} });
 
