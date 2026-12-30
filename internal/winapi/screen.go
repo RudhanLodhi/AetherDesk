@@ -782,3 +782,62 @@ func (s *ScreenCapturer) CaptureDiffPacket(mon Monitor, quality int, scalePct in
 
 	return pkt, validCount, nil
 }
+
+// CaptureRawFrame captures the current monitor image using DXGI Desktop Duplication (or GDI fallback)
+// and returns raw RGBA/BGRA pixels directly for zero-copy H.264 MFT encoding.
+// Returns (nil, 0, 0, 0, false, nil) when the desktop has not changed since the last frame and forceReturn is false.
+func (s *ScreenCapturer) CaptureRawFrame(mon Monitor, forceReturn bool) (pix []byte, w, h, stride int, isRGBA bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if mon.Width <= 0 || mon.Height <= 0 {
+		return nil, 0, 0, 0, false, fmt.Errorf("invalid monitor dimensions")
+	}
+
+	if s.ensureDXGI(mon) {
+		timeout := uint(8) // Tight 8ms wait for true 60 FPS cadence!
+		if forceReturn && !s.dxgiHasImg {
+			timeout = 120
+		}
+		err := s.safeDXGIGetImage(timeout)
+		if err == nil {
+			s.dxgiHasImg = true
+			return s.dxgiRGBA.Pix, s.dxgiRGBA.Bounds().Dx(), s.dxgiRGBA.Bounds().Dy(), s.dxgiRGBA.Stride, true, nil
+		}
+		if errors.Is(err, outputduplication.ErrNoImageYet) {
+			if forceReturn && s.dxgiHasImg {
+				return s.dxgiRGBA.Pix, s.dxgiRGBA.Bounds().Dx(), s.dxgiRGBA.Bounds().Dy(), s.dxgiRGBA.Stride, true, nil
+			}
+			if !forceReturn {
+				return nil, 0, 0, 0, false, nil
+			}
+			// forceReturn && !s.dxgiHasImg: desktop was completely static during initial DXGI wait -> fall through to GDI for instant first frame!
+		} else {
+			s.releaseDXGI()
+		}
+	}
+
+	screenDC, _, _ := procGetDC.Call(0)
+	if screenDC == 0 {
+		return nil, 0, 0, 0, false, ErrDesktopUnavailable
+	}
+	defer procReleaseDC.Call(0, screenDC)
+
+	if err := s.ensureGDI(screenDC, mon.Width, mon.Height); err != nil {
+		return nil, 0, 0, 0, false, err
+	}
+	ret, _, _ := procBitBlt.Call(
+		s.memDC,
+		0, 0,
+		uintptr(mon.Width), uintptr(mon.Height),
+		screenDC,
+		uintptr(mon.X), uintptr(mon.Y),
+		srccopy,
+	)
+	if ret == 0 {
+		return nil, 0, 0, 0, false, ErrDesktopUnavailable
+	}
+	drawCursorOnDC(s.memDC, mon.X, mon.Y)
+	cur := unsafe.Slice((*byte)(s.bitsPtr), s.bufSize)
+	return cur, mon.Width, mon.Height, mon.Width * 4, false, nil
+}
