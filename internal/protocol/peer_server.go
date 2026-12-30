@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"pc-share/internal/config"
+	"pc-share/internal/transfer"
 	"pc-share/internal/winapi"
 )
 
@@ -49,6 +51,7 @@ type PeerServerCallbacks struct {
 	OnClipboardRemote   func(msg ClipboardMsg)
 	OnMediaFrame        func(fromDevice string, packet []byte)
 	OnFileReceived      func(ev FileReceivedEvent)
+	OnTransferProgress  func(ev transfer.ProgressEvent)
 	OnSessionsChanged   func()
 }
 
@@ -147,7 +150,8 @@ type PeerServer struct {
 	cfg *config.Config
 	cb  PeerServerCallbacks
 
-	srv *http.Server
+	srv      *http.Server
+	xferMgr  *transfer.Manager
 
 	mu             sync.RWMutex
 	sessions       map[string]*peerSession
@@ -161,6 +165,7 @@ func NewPeerServer(cfg *config.Config, cb PeerServerCallbacks) *PeerServer {
 	return &PeerServer{
 		cfg:            cfg,
 		cb:             cb,
+		xferMgr:        transfer.NewManager(cb.OnTransferProgress),
 		sessions:       make(map[string]*peerSession),
 		tokens:         make(map[string]*peerSession),
 		approvals:      make(map[string]chan ApprovalDecision),
@@ -195,6 +200,10 @@ func (s *PeerServer) Start() error {
 	mux.HandleFunc("/peer/ws", s.handleWS)
 	mux.HandleFunc("/peer/upload", s.handleUpload)
 	mux.HandleFunc("/peer/download", s.handleDownload)
+	mux.HandleFunc("/peer/transfer/init", s.handleTransferInit)
+	mux.HandleFunc("/peer/transfer/piece", s.handleTransferPiece)
+	mux.HandleFunc("/peer/transfer/complete", s.handleTransferComplete)
+	mux.HandleFunc("/peer/transfer/cancel", s.handleTransferCancel)
 	mux.HandleFunc("/peer/info", s.handleInfo)
 
 	tlsCfg := &tls.Config{
@@ -227,6 +236,9 @@ func (s *PeerServer) Start() error {
 
 func (s *PeerServer) Stop() {
 	s.DisconnectAll()
+	if s.xferMgr != nil {
+		s.xferMgr.CloseAll()
+	}
 	if s.srv != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -838,6 +850,7 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 	defer capturer.Close()
 
 	unavailableNotified := false
+	dynQuality := 0
 	for {
 		select {
 		case <-stopCh:
@@ -848,7 +861,7 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 		start := time.Now()
 		ps.streamMu.Lock()
 		fps := ps.fps
-		quality := ps.quality
+		targetQuality := ps.quality
 		scalePct := ps.scalePct
 		forceKF := ps.forceKeyframe
 		ps.forceKeyframe = false
@@ -860,8 +873,12 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 		if scalePct == 0 {
 			scalePct = 100
 		}
+		if dynQuality == 0 || dynQuality > targetQuality {
+			dynQuality = targetQuality
+		}
+
 		mon := ps.currentMonitor()
-		pkt, _, err := capturer.CaptureDiffPacket(mon, quality, scalePct, forceKF, time.Now().UnixMilli())
+		pkt, _, err := capturer.CaptureDiffPacket(mon, dynQuality, scalePct, forceKF, time.Now().UnixMilli())
 		if err != nil {
 			if errors.Is(err, winapi.ErrDesktopUnavailable) && !unavailableNotified {
 				unavailableNotified = true
@@ -870,7 +887,6 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 					Message: "Target PC screen is locked or displaying a Windows UAC prompt.",
 				})
 			}
-			// Throttle retries while screen is locked
 			timer := time.NewTimer(350 * time.Millisecond)
 			select {
 			case <-stopCh:
@@ -886,13 +902,33 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 			_ = ps.sendJSON("stream_status", "", StreamStatusMsg{Status: "ok"})
 		}
 
+		// Adaptive congestion control: measure write latency to avoid saturating 802.11n Wi-Fi routers
+		var congestionPause time.Duration
 		if len(pkt) > 0 {
+			wStart := time.Now()
 			if err := ps.sendBinary(pkt); err != nil {
 				return
 			}
+			wDur := time.Since(wStart)
+			if wDur > 26*time.Millisecond {
+				// Wi-Fi TX buffer building up -> step down quality & pace slightly
+				dynQuality -= 6
+				if dynQuality < 38 {
+					dynQuality = 38
+				}
+				congestionPause = wDur / 2
+				if congestionPause > 45*time.Millisecond {
+					congestionPause = 45 * time.Millisecond
+				}
+			} else if wDur < 10*time.Millisecond && dynQuality < targetQuality {
+				dynQuality += 2
+				if dynQuality > targetQuality {
+					dynQuality = targetQuality
+				}
+			}
 		}
 
-		frameBudget := time.Second / time.Duration(fps)
+		frameBudget := time.Second/time.Duration(fps) + congestionPause
 		elapsed := time.Since(start)
 		if elapsed < frameBudget {
 			timer := time.NewTimer(frameBudget - elapsed)
@@ -1031,8 +1067,115 @@ func (s *PeerServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 	clean := sanitizeFileName(info.Name())
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, clean, url.PathEscape(clean)))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", info.Size()))
-	_, _ = io.CopyBuffer(w, f, make([]byte, 256*1024))
+	// http.ServeContent natively supports HTTP Range requests for resumable multi-GB downloads!
+	http.ServeContent(w, r, clean, info.ModTime(), f)
+}
+
+func (s *PeerServer) handleTransferInit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ps, ok := s.authenticateHTTP(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	settings := s.cfg.GetSettings()
+	if !settings.AllowFileTransfer {
+		http.Error(w, "file transfer disabled", http.StatusForbidden)
+		return
+	}
+	var req transfer.InitRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid init request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	resp, err := s.xferMgr.InitReceive(req, settings.ReceiveFolder, ps.deviceName)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *PeerServer) handleTransferPiece(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if _, ok := s.authenticateHTTP(r); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if !s.cfg.GetSettings().AllowFileTransfer {
+		http.Error(w, "file transfer disabled", http.StatusForbidden)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	idx, err := strconv.Atoi(r.URL.Query().Get("index"))
+	if err != nil || id == "" {
+		http.Error(w, "invalid id or piece index", http.StatusBadRequest)
+		return
+	}
+	expectedHash := r.Header.Get("X-Piece-SHA256")
+	resp, err := s.xferMgr.WritePiece(id, idx, expectedHash, r.Body)
+	if err != nil {
+		if errors.Is(err, transfer.ErrHashMismatch) {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		if errors.Is(err, transfer.ErrSessionNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *PeerServer) handleTransferComplete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	ps, ok := s.authenticateHTTP(r)
+	if !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	resp, err := s.xferMgr.CompleteReceive(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if s.cb.OnFileReceived != nil {
+		s.cb.OnFileReceived(FileReceivedEvent{
+			FileName:   resp.FileName,
+			SavedPath:  resp.SavedPath,
+			Size:       resp.Size,
+			FromDevice: ps.deviceName,
+		})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *PeerServer) handleTransferCancel(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.authenticateHTTP(r); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	if id != "" {
+		s.xferMgr.CancelReceive(id)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func sanitizeFileName(name string) string {

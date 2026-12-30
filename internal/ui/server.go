@@ -12,6 +12,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"pc-share/internal/config"
 	"pc-share/internal/discovery"
 	"pc-share/internal/protocol"
+	"pc-share/internal/transfer"
 	"pc-share/internal/winapi"
 )
 
@@ -147,6 +149,10 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/remote/fs/mkdir", s.authMiddleware(s.handleRemoteFSMkdir))
 	mux.HandleFunc("/api/remote/upload", s.authMiddleware(s.handleRemoteUpload))
 	mux.HandleFunc("/api/remote/download", s.authMiddleware(s.handleRemoteDownload))
+	mux.HandleFunc("/api/remote/transfer/init", s.authMiddleware(s.handleRemoteTransferInit))
+	mux.HandleFunc("/api/remote/transfer/piece", s.authMiddleware(s.handleRemoteTransferPiece))
+	mux.HandleFunc("/api/remote/transfer/complete", s.authMiddleware(s.handleRemoteTransferComplete))
+	mux.HandleFunc("/api/remote/transfer/cancel", s.authMiddleware(s.handleRemoteTransferCancel))
 	mux.HandleFunc("/api/clipboard/send", s.authMiddleware(s.handleClipboardSend))
 	mux.HandleFunc("/api/clipboard/apply", s.authMiddleware(s.handleClipboardApply))
 	mux.HandleFunc("/api/open-folder", s.authMiddleware(s.handleOpenFolder))
@@ -272,6 +278,10 @@ func (s *Server) OnSessionsChanged() {
 
 func (s *Server) OnFileReceived(ev protocol.FileReceivedEvent) {
 	s.broadcastUI("file_received", ev)
+}
+
+func (s *Server) OnTransferProgress(ev transfer.ProgressEvent) {
+	s.broadcastUI("transfer_progress", ev)
 }
 
 // handleCameraMJPEG exposes the live received remote camera as a standard localhost MJPEG stream
@@ -833,7 +843,7 @@ func (s *Server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		http.Error(w, "remote download failed", resp.StatusCode)
 		return
 	}
@@ -844,7 +854,90 @@ func (s *Server) handleRemoteDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", cl)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(resp.StatusCode)
 	_, _ = io.CopyBuffer(w, resp.Body, make([]byte, 256*1024))
+}
+
+func (s *Server) handleRemoteTransferInit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.clientMu.RLock()
+	pc := s.peerClient
+	s.clientMu.RUnlock()
+	if pc == nil {
+		http.Error(w, "not connected to a peer", http.StatusBadRequest)
+		return
+	}
+	var req transfer.InitRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	resp, err := pc.TransferInit(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, resp)
+}
+
+func (s *Server) handleRemoteTransferPiece(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	s.clientMu.RLock()
+	pc := s.peerClient
+	s.clientMu.RUnlock()
+	if pc == nil {
+		http.Error(w, "not connected to a peer", http.StatusBadRequest)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	idx, err := strconv.Atoi(r.URL.Query().Get("index"))
+	if err != nil || id == "" {
+		http.Error(w, "invalid transfer id or piece index", http.StatusBadRequest)
+		return
+	}
+	sha := r.Header.Get("X-Piece-SHA256")
+	if sha == "" {
+		sha = r.URL.Query().Get("sha256")
+	}
+	resp, err := pc.TransferPiece(id, idx, sha, r.Body, r.ContentLength)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, resp)
+}
+
+func (s *Server) handleRemoteTransferComplete(w http.ResponseWriter, r *http.Request) {
+	s.clientMu.RLock()
+	pc := s.peerClient
+	s.clientMu.RUnlock()
+	if pc == nil {
+		http.Error(w, "not connected to a peer", http.StatusBadRequest)
+		return
+	}
+	id := r.URL.Query().Get("id")
+	resp, err := pc.TransferComplete(id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, resp)
+}
+
+func (s *Server) handleRemoteTransferCancel(w http.ResponseWriter, r *http.Request) {
+	s.clientMu.RLock()
+	pc := s.peerClient
+	s.clientMu.RUnlock()
+	if pc != nil {
+		_ = pc.TransferCancel(r.URL.Query().Get("id"))
+	}
+	writeJSON(w, map[string]any{"ok": true})
 }
 
 func (s *Server) handleClipboardSend(w http.ResponseWriter, r *http.Request) {

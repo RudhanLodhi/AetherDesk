@@ -56,10 +56,11 @@ func main() {
 		OnPeerConnected: func(deviceID, deviceName, remoteIP, fingerprint string) {
 			disc.RegisterPeer(deviceID, deviceName, remoteIP, config.DefaultServicePort, fingerprint, "Windows")
 		},
-		OnClipboardRemote: uiSrv.OnRemoteClipboard,
-		OnMediaFrame:      uiSrv.OnMediaFrame,
-		OnFileReceived:    uiSrv.OnFileReceived,
-		OnSessionsChanged: uiSrv.OnSessionsChanged,
+		OnClipboardRemote:  uiSrv.OnRemoteClipboard,
+		OnMediaFrame:       uiSrv.OnMediaFrame,
+		OnFileReceived:     uiSrv.OnFileReceived,
+		OnTransferProgress: uiSrv.OnTransferProgress,
+		OnSessionsChanged:  uiSrv.OnSessionsChanged,
 	})
 	if err := peerSrv.Start(); err != nil {
 		winapi.ShowErrorDialog(config.AppName+" Error", fmt.Sprintf("Could not start encrypted LAN listener:\n%v", err))

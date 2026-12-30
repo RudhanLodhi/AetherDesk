@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -17,6 +18,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"pc-share/internal/config"
+	"pc-share/internal/transfer"
 	"pc-share/internal/winapi"
 )
 
@@ -108,6 +110,9 @@ func ConnectToPeer(ctx context.Context, cfg *config.Config, host string, port in
 		pending:     make(map[string]chan json.RawMessage),
 		httpCli: &http.Client{
 			Transport: &http.Transport{
+				MaxIdleConnsPerHost: 12,
+				MaxConnsPerHost:     12,
+				IdleConnTimeout:     60 * time.Second,
 				TLSClientConfig: &tls.Config{
 					MinVersion:         tls.VersionTLS13,
 					InsecureSkipVerify: true,
@@ -432,4 +437,99 @@ func (pc *PeerClient) StreamDownload(remotePath string) (*http.Response, error) 
 	}
 	req.Header.Set("X-Aether-Token", pc.SessionToken)
 	return pc.httpCli.Do(req)
+}
+
+func (pc *PeerClient) TransferInit(reqBody transfer.InitRequest) (*transfer.InitResponse, error) {
+	b, err := json.Marshal(reqBody)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("https://%s:%d/peer/transfer/init", pc.Host, pc.Port)
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Aether-Token", pc.SessionToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := pc.httpCli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("transfer init failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var out transfer.InitResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (pc *PeerClient) TransferPiece(transferID string, index int, pieceSHA256 string, body io.Reader, contentLength int64) (*transfer.PieceResponse, error) {
+	endpoint := fmt.Sprintf("https://%s:%d/peer/transfer/piece?id=%s&index=%d", pc.Host, pc.Port, url.QueryEscape(transferID), index)
+	req, err := http.NewRequest(http.MethodPost, endpoint, body)
+	if err != nil {
+		return nil, err
+	}
+	if contentLength >= 0 {
+		req.ContentLength = contentLength
+	}
+	req.Header.Set("X-Aether-Token", pc.SessionToken)
+	if pieceSHA256 != "" {
+		req.Header.Set("X-Piece-SHA256", pieceSHA256)
+	}
+	resp, err := pc.httpCli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("piece %d failed (%d): %s", index, resp.StatusCode, string(raw))
+	}
+	var out transfer.PieceResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (pc *PeerClient) TransferComplete(transferID string) (*transfer.CompleteResponse, error) {
+	endpoint := fmt.Sprintf("https://%s:%d/peer/transfer/complete?id=%s", pc.Host, pc.Port, url.QueryEscape(transferID))
+	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Aether-Token", pc.SessionToken)
+	resp, err := pc.httpCli.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("transfer complete failed (%d): %s", resp.StatusCode, string(raw))
+	}
+	var out transfer.CompleteResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (pc *PeerClient) TransferCancel(transferID string) error {
+	endpoint := fmt.Sprintf("https://%s:%d/peer/transfer/cancel?id=%s", pc.Host, pc.Port, url.QueryEscape(transferID))
+	req, err := http.NewRequest(http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("X-Aether-Token", pc.SessionToken)
+	resp, err := pc.httpCli.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
 }
