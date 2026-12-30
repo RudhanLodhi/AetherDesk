@@ -60,6 +60,9 @@ var (
 	codecAPILowLatency      = ole.NewGUID("{9c27891a-ed7a-40e1-88e8-b22727a024ee}")
 	codecAPIRateControlMode = ole.NewGUID("{1c0608e9-370c-4710-8a58-cb6181c42423}")
 	codecAPIMeanBitRate     = ole.NewGUID("{f7222374-2144-4815-b550-a37f8e12ee52}")
+	codecAPIMaxBitRate      = ole.NewGUID("{9651eae4-39b9-4ebf-85ef-d7f444ec7465}")
+	codecAPIBufferSize      = ole.NewGUID("{0db96574-b6a4-4c8b-8106-3773de0310cd}")
+	codecAPIGOPSize         = ole.NewGUID("{95f31b26-95a4-41aa-9303-246a7fc6eef1}")
 	codecAPIBPictureCount   = ole.NewGUID("{8d390aac-dc5c-4200-b57f-814d04babab2}")
 	codecAPIQualityVsSpeed  = ole.NewGUID("{98332df8-03cd-476b-89fa-3f9e442dec9f}")
 	codecAPIForceKeyFrame   = ole.NewGUID("{398c1b98-8353-475a-9ef2-8f265d260345}")
@@ -312,11 +315,14 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		return
 	}
 
-	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency!
+	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency + tight VBV buffer (prevents IDR Wi-Fi spikes!)
 	if hasCodecAPI {
 		codecAPISetBool(codecAPI, codecAPILowLatency, true)
 		codecAPISetUI4(codecAPI, codecAPIRateControlMode, avEncRateControlCBR)
 		codecAPISetUI4(codecAPI, codecAPIMeanBitRate, e.Bitrate)
+		codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (e.Bitrate*5)/4)
+		codecAPISetUI4(codecAPI, codecAPIBufferSize, e.Bitrate/8) // Compact VBV keeps IDR frames lean over 2.4 GHz Wi-Fi
+		codecAPISetUI4(codecAPI, codecAPIGOPSize, uint32(e.FPS*4))
 		codecAPISetUI4(codecAPI, codecAPIBPictureCount, 0)
 		codecAPISetUI4(codecAPI, codecAPIQualityVsSpeed, 0) // Fastest encode speed
 	}
@@ -382,6 +388,8 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		case 2:
 			if hasCodecAPI && req.bitrate >= 400_000 {
 				codecAPISetUI4(codecAPI, codecAPIMeanBitRate, req.bitrate)
+				codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (req.bitrate*5)/4)
+				codecAPISetUI4(codecAPI, codecAPIBufferSize, req.bitrate/8)
 			}
 			req.respCh <- h264Resp{}
 		case 1:

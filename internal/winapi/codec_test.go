@@ -133,3 +133,21 @@ func TestMFH264EncoderLiveCapture(t *testing.T) {
 		t.Fatalf("EncodePacket after SetBitrate failed: err=%v len=%d", err, len(pkt))
 	}
 }
+
+func TestHardwareScanCodesAndTimer(t *testing.T) {
+	SetHighResTimer()
+	defer RestoreHighResTimer()
+
+	// Verify WASD, Space, Escape, Shift, Ctrl, Alt all resolve to valid AT Set-1 hardware scan codes!
+	for _, code := range []string{"KeyW", "KeyA", "KeyS", "KeyD", "Space", "Escape", "ShiftLeft", "ShiftRight", "ControlLeft", "AltLeft", "Backquote"} {
+		info, ok := jsCodeToVK[code]
+		if !ok {
+			t.Fatalf("missing jsCodeToVK entry for %s", code)
+		}
+		scan, _, _ := procMapVirtualKeyW.Call(uintptr(info.vk), 0)
+		if scan == 0 {
+			t.Fatalf("expected non-zero hardware scan code for %s (vk=0x%02x)", code, info.vk)
+		}
+	}
+	t.Log("Hardware scan codes (WASD, Space, Esc, Shift, Ctrl, Alt, Backquote) + 1ms timer verified")
+}

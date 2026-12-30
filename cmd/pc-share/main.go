@@ -19,6 +19,8 @@ func main() {
 	flag.Parse()
 
 	winapi.EnableDPIAwareness()
+	winapi.SetHighResTimer()
+	defer winapi.RestoreHighResTimer()
 
 	cfg, err := config.Load()
 	if err != nil {

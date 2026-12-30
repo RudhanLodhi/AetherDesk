@@ -9,6 +9,7 @@ import (
 
 var (
 	procSendInput        = user32.NewProc("SendInput")
+	procMapVirtualKeyW   = user32.NewProc("MapVirtualKeyW")
 	procGetLogicalDrives = kernel32.NewProc("GetLogicalDrives")
 )
 
@@ -31,6 +32,7 @@ const (
 	keyEventExtendedKey = 0x0001
 	keyEventKeyUp       = 0x0002
 	keyEventUnicode     = 0x0004
+	keyEventScanCode    = 0x0008
 )
 
 type winMouseInput struct {
@@ -179,7 +181,7 @@ var jsCodeToVK = map[string]vkInfo{
 	"Enter":               {0x0D, false},
 	"NumpadEnter":         {0x0D, true},
 	"ShiftLeft":           {0xA0, false},
-	"ShiftRight":          {0xA1, true},
+	"ShiftRight":          {0xA1, false},
 	"ControlLeft":         {0xA2, false},
 	"ControlRight":        {0xA3, true},
 	"AltLeft":             {0xA4, false},
@@ -301,6 +303,24 @@ func KeyEvent(code string, down bool) {
 	}
 	if !down {
 		flags |= keyEventKeyUp
+	}
+
+	// Use hardware scan codes (KEYEVENTF_SCANCODE via MapVirtualKeyW) for all physical keys
+	// so fullscreen DirectInput / Raw Input games (WASD, Space, Shift, Esc, Arrows, etc.)
+	// register every key press reliably alongside normal Windows desktop apps!
+	// Keep VK-based injection for Win/Meta and media keys that have no standard Set-1 scancode.
+	isSpecialVK := info.vk == 0x5B || info.vk == 0x5C || info.vk == 0x5D ||
+		(info.vk >= 0xA6 && info.vk <= 0xB7) || info.vk == 0x13 || info.vk == 0x2C
+	if !isSpecialVK {
+		scan, _, _ := procMapVirtualKeyW.Call(uintptr(info.vk), 0) // MAPVK_VK_TO_VSC
+		if scan != 0 {
+			sendKeyRaw(winKeybdInput{
+				WVk:     0,
+				WScan:   uint16(scan),
+				DwFlags: flags | keyEventScanCode,
+			})
+			return
+		}
 	}
 	sendKeyRaw(winKeybdInput{
 		WVk:     info.vk,

@@ -252,9 +252,9 @@ func (s *UDPMediaServer) SendFrame(sessionID uint32, payload []byte, isKeyframe 
 		n := copy(pkt[udpHeaderSize:], payload[start:end])
 		_, _ = s.conn.WriteToUDP(pkt[:udpHeaderSize+n], addr)
 
-		// Gentle pacing on large IDR keyframes prevents Wi-Fi tail-drop bursts!
-		if fragCount > 6 && (i&3) == 3 && i+1 < fragCount {
-			time.Sleep(150 * time.Microsecond)
+		// Smooth micro-burst pacing on large keyframes prevents 2.4 GHz Wi-Fi TX ring tail-drops
+		if fragCount > 6 && (i&1) == 1 && i+1 < fragCount {
+			time.Sleep(110 * time.Microsecond)
 		}
 	}
 	return true
@@ -381,7 +381,7 @@ func (c *UDPMediaClient) SendPLI() {
 		return
 	}
 	c.statsMu.Lock()
-	if time.Since(c.lastPLIAt) < 250*time.Millisecond {
+	if time.Since(c.lastPLIAt) < 500*time.Millisecond {
 		c.statsMu.Unlock()
 		return
 	}
