@@ -187,26 +187,39 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 	}
 	defer pc.Close()
 
-	// 4. Request Game Mode 75% screen stream & verify live video frame arrives
+	// 4. Verify Direct UDP 2-way handshake completes & stream H.264 (0x05) over Direct UDP!
+	udpDeadline := time.Now().Add(2 * time.Second)
+	for !pc.UsingUDP() && time.Now().Before(udpDeadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !pc.UsingUDP() {
+		t.Fatal("expected Direct UDP 2-way handshake (UDP_HELLO <-> UDP_ACK) to complete on localhost")
+	}
+	t.Logf("Direct UDP media plane active (port=%d sessionID=0x%08x)", pc.UDPPort, pc.MediaSessionID)
+
 	if err := pc.SendJSON("stream_config", "", protocol.StreamConfig{
 		Streaming:     true,
 		MonitorIndex:  0,
 		Quality:       58,
 		FPS:           60,
 		ScalePct:      75,
+		Codec:         "h264",
+		BitrateKbps:   4000,
 		ForceKeyframe: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case pkt := <-frameCh:
-		if len(pkt) < 16 || pkt[0] != 0x01 {
-			t.Fatalf("invalid video frame packet: len=%d", len(pkt))
+		if len(pkt) < 16 || pkt[0] != 0x05 {
+			t.Fatalf("expected H.264 0x05 frame over Direct UDP, got len=%d type=0x%02x", len(pkt), pkt[0])
 		}
-		t.Logf("Received live TLS 1.3 video frame: %.1f KB", float64(len(pkt))/1024)
+		t.Logf("Received live Direct-UDP H.264 frame: isIDR=%v size=%.1f KB", (pkt[1]&1) != 0, float64(len(pkt))/1024)
 	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for video frame")
+		t.Fatal("timed out waiting for H.264 video frame over Direct UDP")
 	}
+	// Test instant UDP PLI keyframe recovery
+	pc.RequestKeyframe()
 	_ = pc.SendJSON("stream_config", "", protocol.StreamConfig{Streaming: false})
 
 	// 5. Folder Drag-and-Drop relative path upload + path-traversal defense!

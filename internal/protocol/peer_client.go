@@ -23,31 +23,35 @@ import (
 )
 
 type PeerClientCallbacks struct {
-	OnFrame        func(packet []byte)
-	OnSystemAudio  func(packet []byte)
-	OnMediaFrame   func(fromDevice string, packet []byte)
-	OnClipboard    func(msg ClipboardMsg)
-	OnStreamStatus func(msg StreamStatusMsg)
-	OnControlState func(msg ControlStateMsg)
-	OnPong         func(rttMs int64)
-	OnDisconnect   func(reason string)
-	OnStatus       func(status string)
+	OnFrame          func(packet []byte)
+	OnSystemAudio    func(packet []byte)
+	OnMediaFrame     func(fromDevice string, packet []byte)
+	OnClipboard      func(msg ClipboardMsg)
+	OnStreamStatus   func(msg StreamStatusMsg)
+	OnControlState   func(msg ControlStateMsg)
+	OnPong           func(rttMs int64)
+	OnTransportStats func(transport string, rttMs int64, lossPct int)
+	OnDisconnect     func(reason string)
+	OnStatus         func(status string)
 }
 
 type PeerClient struct {
 	cfg *config.Config
 	cb  PeerClientCallbacks
 
-	Host         string
-	Port         int
-	DeviceID     string
-	DeviceName   string
-	Fingerprint  string
-	SessionToken string
-	Monitors     []winapi.Monitor
-	Capabilities Capabilities
+	Host           string
+	Port           int
+	UDPPort        int
+	MediaSessionID uint32
+	DeviceID       string
+	DeviceName     string
+	Fingerprint    string
+	SessionToken   string
+	Monitors       []winapi.Monitor
+	Capabilities   Capabilities
 
 	conn      *websocket.Conn
+	udpCli    *UDPMediaClient
 	httpCli   *http.Client
 	writeMu   sync.Mutex
 	closed    bool
@@ -217,6 +221,8 @@ func ConnectToPeer(ctx context.Context, cfg *config.Config, host string, port in
 			return nil, fmt.Errorf("%s", res.Error)
 		}
 		pc.SessionToken = res.SessionToken
+		pc.UDPPort = res.UDPPort
+		pc.MediaSessionID = res.MediaSessionID
 		pc.Capabilities = res.Capabilities
 		if len(res.Monitors) > 0 {
 			pc.Monitors = res.Monitors
@@ -229,6 +235,33 @@ func ConnectToPeer(ctx context.Context, cfg *config.Config, host string, port in
 
 	close(doneHandshake)
 	_ = conn.SetReadDeadline(time.Time{})
+
+	// Launch lightweight 2-way Direct UDP Media Plane if host & local settings allow it
+	if pc.UDPPort > 0 && pc.MediaSessionID != 0 && cfg.GetSettings().UseDirectUDP {
+		if uc, uErr := StartUDPMediaClient(
+			host,
+			pc.UDPPort,
+			pc.MediaSessionID,
+			func(pkt []byte) {
+				if cb.OnFrame != nil {
+					cb.OnFrame(pkt)
+				}
+			},
+			func(pkt []byte) {
+				if cb.OnSystemAudio != nil {
+					cb.OnSystemAudio(pkt)
+				}
+			},
+			func(rttMs int64, lossPct int) {
+				if cb.OnTransportStats != nil {
+					cb.OnTransportStats("udp", rttMs, lossPct)
+				}
+			},
+		); uErr == nil {
+			pc.udpCli = uc
+		}
+	}
+
 	go pc.readLoop()
 	go pc.pingLoop()
 	return pc, nil
@@ -258,11 +291,29 @@ func (pc *PeerClient) SendBinary(data []byte) error {
 	return pc.conn.WriteMessage(websocket.BinaryMessage, data)
 }
 
+func (pc *PeerClient) UsingUDP() bool {
+	return pc != nil && pc.udpCli != nil && pc.udpCli.IsReady()
+}
+
+func (pc *PeerClient) RequestKeyframe() {
+	if pc == nil {
+		return
+	}
+	if pc.udpCli != nil && pc.udpCli.IsReady() {
+		pc.udpCli.SendPLI()
+		return
+	}
+	_ = pc.SendJSON("request_keyframe", "", map[string]any{})
+}
+
 func (pc *PeerClient) Close() {
 	pc.closeOnce.Do(func() {
 		pc.writeMu.Lock()
 		pc.closed = true
 		pc.writeMu.Unlock()
+		if pc.udpCli != nil {
+			pc.udpCli.Close()
+		}
 		_ = pc.conn.Close()
 	})
 }
@@ -302,7 +353,7 @@ func (pc *PeerClient) readLoop() {
 		if mt == websocket.BinaryMessage {
 			if len(data) > 1 {
 				switch data[0] {
-				case 0x01:
+				case 0x01, 0x05:
 					if pc.cb.OnFrame != nil {
 						pc.cb.OnFrame(data)
 					}

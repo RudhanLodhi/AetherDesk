@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -64,21 +65,26 @@ type peerSession struct {
 	fingerprint string
 	connected   time.Time
 
-	conn    *websocket.Conn
-	writeMu sync.Mutex
+	conn           *websocket.Conn
+	writeMu        sync.Mutex
+	udpSrv         *UDPMediaServer
+	mediaSessionID uint32
 
 	inputMu        sync.Mutex
 	pressedKeys    map[string]bool
 	pressedButtons map[int]bool
 
-	streamMu      sync.Mutex
-	streaming     bool
-	monitorIndex  int
-	quality       int
-	fps           int
-	scalePct      int
-	forceKeyframe bool
-	streamStop    chan struct{}
+	streamMu       sync.Mutex
+	streaming      bool
+	monitorIndex   int
+	quality        int
+	fps            int
+	scalePct       int
+	codec          string // "h264" or "mjpeg"
+	bitrateKbps    int
+	bitrateScale   float64 // 0.35..1.0 adaptive congestion factor
+	forceKeyframe  bool
+	streamStop     chan struct{}
 
 	audioMu      sync.Mutex
 	audioEnabled bool
@@ -154,8 +160,9 @@ type PeerServer struct {
 	cfg *config.Config
 	cb  PeerServerCallbacks
 
-	srv      *http.Server
-	xferMgr  *transfer.Manager
+	srv     *http.Server
+	udpSrv  *UDPMediaServer
+	xferMgr *transfer.Manager
 
 	mu             sync.RWMutex
 	sessions       map[string]*peerSession
@@ -232,6 +239,10 @@ func (s *PeerServer) Start() error {
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	// Start direct UDP media plane on the same port number (gracefully falls back to TCP if blocked)
+	if udpSrv, uErr := NewUDPMediaServer(s.cfg.ServicePort); uErr == nil {
+		s.udpSrv = udpSrv
+	}
 	go func() {
 		_ = s.srv.Serve(tlsLn)
 	}()
@@ -240,6 +251,9 @@ func (s *PeerServer) Start() error {
 
 func (s *PeerServer) Stop() {
 	s.DisconnectAll()
+	if s.udpSrv != nil {
+		s.udpSrv.Stop()
+	}
 	if s.xferMgr != nil {
 		s.xferMgr.CloseAll()
 	}
@@ -452,11 +466,16 @@ func (s *PeerServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		remoteIP:       remoteIP,
 		connected:      time.Now(),
 		conn:           conn,
+		udpSrv:         s.udpSrv,
+		mediaSessionID: randomUint32NonZero(),
 		pressedKeys:    make(map[string]bool),
 		pressedButtons: make(map[int]bool),
 		quality:        s.cfg.GetSettings().DefaultQuality,
 		fps:            s.cfg.GetSettings().DefaultFPS,
 		scalePct:       100,
+		codec:          "h264",
+		bitrateKbps:    5000,
+		bitrateScale:   1.0,
 	}
 
 	// Step 1: Send auth challenge
@@ -611,6 +630,9 @@ func (s *PeerServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		ps.stopStream()
 		ps.stopAudio()
 		ps.releaseAllInputs()
+		if s.udpSrv != nil {
+			s.udpSrv.UnregisterSession(ps.mediaSessionID)
+		}
 		s.mu.Lock()
 		delete(s.sessions, ps.id)
 		delete(s.tokens, ps.token)
@@ -621,11 +643,28 @@ func (s *PeerServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	settings := s.cfg.GetSettings()
+	udpPort := 0
+	if s.udpSrv != nil && settings.UseDirectUDP {
+		udpPort = s.udpSrv.Port()
+		s.udpSrv.RegisterSession(
+			ps.mediaSessionID,
+			func() {
+				ps.streamMu.Lock()
+				ps.forceKeyframe = true
+				ps.streamMu.Unlock()
+			},
+			func(st UDPStats) {
+				ps.onUDPStats(st)
+			},
+		)
+	}
 	_ = ps.sendJSON("auth_result", "", AuthResult{
-		OK:           true,
-		Trusted:      trusted,
-		SessionToken: ps.token,
-		Monitors:     winapi.ListMonitors(),
+		OK:             true,
+		Trusted:        trusted,
+		SessionToken:   ps.token,
+		UDPPort:        udpPort,
+		MediaSessionID: ps.mediaSessionID,
+		Monitors:       winapi.ListMonitors(),
 		Capabilities: Capabilities{
 			CanControl:    settings.AllowRemoteControl,
 			CanClipboard:  settings.SyncClipboardText || settings.SyncClipboardImage,
@@ -707,6 +746,11 @@ func (s *PeerServer) handleMessage(ps *peerSession, m Envelope) {
 			return
 		}
 		ps.updateAudio(ac.Enabled)
+
+	case "request_keyframe":
+		ps.streamMu.Lock()
+		ps.forceKeyframe = true
+		ps.streamMu.Unlock()
 
 	case "release_all_keys":
 		ps.releaseAllInputs()
@@ -841,6 +885,47 @@ func (ps *peerSession) stopAudio() {
 	}
 }
 
+func randomUint32NonZero() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	v := binary.BigEndian.Uint32(b[:])
+	if v == 0 {
+		v = 0xA37E5D01
+	}
+	return v
+}
+
+func (ps *peerSession) onUDPStats(st UDPStats) {
+	ps.streamMu.Lock()
+	defer ps.streamMu.Unlock()
+	if st.LossPct >= 3 || st.RTTMs > 45 {
+		// Step down H.264 bitrate smoothly to prevent Wi-Fi bufferbloat
+		ps.bitrateScale *= 0.82
+		if ps.bitrateScale < 0.35 {
+			ps.bitrateScale = 0.35
+		}
+	} else if st.LossPct == 0 && st.RTTMs < 22 && ps.bitrateScale < 1.0 {
+		ps.bitrateScale += 0.06
+		if ps.bitrateScale > 1.0 {
+			ps.bitrateScale = 1.0
+		}
+	}
+}
+
+func (ps *peerSession) sendMediaPacket(pkt []byte, isKeyframe bool) (usedUDP bool, err error) {
+	if ps.udpSrv != nil && ps.udpSrv.SendFrame(ps.mediaSessionID, pkt, isKeyframe) {
+		return true, nil
+	}
+	return false, ps.sendBinary(pkt)
+}
+
+func (ps *peerSession) sendAudioPacket(pkt []byte) error {
+	if ps.udpSrv != nil && ps.udpSrv.SendAudio(ps.mediaSessionID, pkt) {
+		return nil
+	}
+	return ps.sendBinary(pkt)
+}
+
 func (ps *peerSession) updateAudio(enabled bool) {
 	ps.audioMu.Lock()
 	if !enabled {
@@ -863,7 +948,7 @@ func (ps *peerSession) updateAudio(enabled bool) {
 
 	go func() {
 		err := winapi.StreamSystemAudio(stopCh, func(pkt []byte) {
-			if err := ps.sendBinary(pkt); err != nil {
+			if err := ps.sendAudioPacket(pkt); err != nil {
 				ps.stopAudio()
 			}
 		})
@@ -896,6 +981,16 @@ func (ps *peerSession) updateStream(sc StreamConfig) {
 			ps.scalePct = sc.ScalePct
 			ps.forceKeyframe = true
 		}
+	}
+	if sc.Codec == "h264" || sc.Codec == "mjpeg" {
+		if sc.Codec != ps.codec {
+			ps.codec = sc.Codec
+			ps.forceKeyframe = true
+		}
+	}
+	if sc.BitrateKbps >= 500 && sc.BitrateKbps <= 20000 {
+		ps.bitrateKbps = sc.BitrateKbps
+		ps.bitrateScale = 1.0
 	}
 	if sc.MonitorIndex != ps.monitorIndex {
 		ps.monitorIndex = sc.MonitorIndex
@@ -938,8 +1033,19 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 	capturer := winapi.NewScreenCapturer()
 	defer capturer.Close()
 
+	var h264Enc *winapi.H264Encoder
+	defer func() {
+		if h264Enc != nil {
+			h264Enc.Close()
+		}
+	}()
+
+	h264Failed := false
+	sentInitial := false
 	unavailableNotified := false
 	dynQuality := 0
+	var appliedBitrate uint32
+
 	for {
 		select {
 		case <-stopCh:
@@ -952,6 +1058,9 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 		fps := ps.fps
 		targetQuality := ps.quality
 		scalePct := ps.scalePct
+		codec := ps.codec
+		targetBitrateKbps := ps.bitrateKbps
+		bScale := ps.bitrateScale
 		forceKF := ps.forceKeyframe
 		ps.forceKeyframe = false
 		ps.streamMu.Unlock()
@@ -962,12 +1071,80 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 		if scalePct == 0 {
 			scalePct = 100
 		}
+		if targetBitrateKbps <= 0 {
+			targetBitrateKbps = 5000
+		}
+		if bScale <= 0 {
+			bScale = 1.0
+		}
 		if dynQuality == 0 || dynQuality > targetQuality {
 			dynQuality = targetQuality
 		}
 
 		mon := ps.currentMonitor()
-		pkt, _, err := capturer.CaptureDiffPacket(mon, dynQuality, scalePct, forceKF, time.Now().UnixMilli())
+		useH264 := codec == "h264" && !h264Failed
+
+		var pkt []byte
+		var isKey bool
+		var err error
+
+		if useH264 {
+			pix, w, h, stride, isRGBA, capErr := capturer.CaptureRawFrame(mon, forceKF || !sentInitial)
+			err = capErr
+			if err == nil && len(pix) > 0 {
+				encW := ((w * scalePct) / 100) &^ 1
+				encH := ((h * scalePct) / 100) &^ 1
+				effBitrate := uint32(float64(targetBitrateKbps) * 1000.0 * bScale)
+				if effBitrate < 500_000 {
+					effBitrate = 500_000
+				}
+				if h264Enc == nil || h264Enc.Width != encW || h264Enc.Height != encH || h264Enc.FPS != fps {
+					if h264Enc != nil {
+						h264Enc.Close()
+						h264Enc = nil
+					}
+					newEnc, encErr := winapi.NewH264Encoder(encW, encH, fps, effBitrate)
+					if encErr != nil {
+						h264Failed = true
+						useH264 = false
+					} else {
+						h264Enc = newEnc
+						appliedBitrate = effBitrate
+						forceKF = true
+					}
+				} else if appliedBitrate != effBitrate {
+					diff := int64(effBitrate) - int64(appliedBitrate)
+					if diff < 0 {
+						diff = -diff
+					}
+					if diff >= 250_000 {
+						h264Enc.SetBitrate(effBitrate)
+						appliedBitrate = effBitrate
+					}
+				}
+				if useH264 && h264Enc != nil {
+					var encErr error
+					pkt, isKey, encErr = h264Enc.EncodePacket(pix, w, h, stride, isRGBA, forceKF || !sentInitial, time.Now().UnixMilli())
+					if encErr != nil {
+						h264Enc.Close()
+						h264Enc = nil
+						h264Failed = true
+						useH264 = false
+					}
+				}
+			}
+		}
+
+		if !useH264 {
+			if h264Enc != nil {
+				h264Enc.Close()
+				h264Enc = nil
+			}
+			var tiles int
+			pkt, tiles, err = capturer.CaptureDiffPacket(mon, dynQuality, scalePct, forceKF || !sentInitial, time.Now().UnixMilli())
+			isKey = forceKF || tiles > 0 && len(pkt) > 1 && pkt[1] == 0x01
+		}
+
 		if err != nil {
 			if errors.Is(err, winapi.ErrDesktopUnavailable) && !unavailableNotified {
 				unavailableNotified = true
@@ -991,28 +1168,31 @@ func (ps *peerSession) streamLoop(stopCh chan struct{}) {
 			_ = ps.sendJSON("stream_status", "", StreamStatusMsg{Status: "ok"})
 		}
 
-		// Adaptive congestion control: measure write latency to avoid saturating 802.11n Wi-Fi routers
 		var congestionPause time.Duration
 		if len(pkt) > 0 {
+			sentInitial = true
 			wStart := time.Now()
-			if err := ps.sendBinary(pkt); err != nil {
+			usedUDP, sendErr := ps.sendMediaPacket(pkt, isKey)
+			if sendErr != nil {
 				return
 			}
-			wDur := time.Since(wStart)
-			if wDur > 26*time.Millisecond {
-				// Wi-Fi TX buffer building up -> step down quality & pace slightly
-				dynQuality -= 6
-				if dynQuality < 38 {
-					dynQuality = 38
-				}
-				congestionPause = wDur / 2
-				if congestionPause > 45*time.Millisecond {
-					congestionPause = 45 * time.Millisecond
-				}
-			} else if wDur < 10*time.Millisecond && dynQuality < targetQuality {
-				dynQuality += 2
-				if dynQuality > targetQuality {
-					dynQuality = targetQuality
+			if !usedUDP {
+				// Adaptive TCP fallback pacing so Wi-Fi TX queue never fills up
+				wDur := time.Since(wStart)
+				if wDur > 26*time.Millisecond {
+					dynQuality -= 6
+					if dynQuality < 38 {
+						dynQuality = 38
+					}
+					congestionPause = wDur / 2
+					if congestionPause > 45*time.Millisecond {
+						congestionPause = 45 * time.Millisecond
+					}
+				} else if wDur < 10*time.Millisecond && dynQuality < targetQuality {
+					dynQuality += 2
+					if dynQuality > targetQuality {
+						dynQuality = targetQuality
+					}
 				}
 			}
 		}

@@ -23,7 +23,7 @@ import (
 
 const (
 	AppName              = "AetherDesk"
-	AppVersion           = "1.2.0"
+	AppVersion           = "1.4.0"
 	DefaultDiscoveryPort = 47890
 	DefaultServicePort   = 47891
 )
@@ -47,6 +47,8 @@ type Settings struct {
 	AllowFileTransfer  bool   `json:"allowFileTransfer"`
 	AllowMicBridge     bool   `json:"allowMicBridge"`
 	AllowCameraBridge  bool   `json:"allowCameraBridge"`
+	UseDirectUDP       bool   `json:"useDirectUdp"`
+	PreferH264         bool   `json:"preferH264"`
 	AutoAcceptWithPIN  bool   `json:"autoAcceptWithPin"`
 	ReceiveFolder      string `json:"receiveFolder"`
 	DefaultQuality     int    `json:"defaultQuality"` // 45..92
@@ -156,6 +158,8 @@ func LoadFromDir(dataDir string) (*Config, error) {
 			AllowFileTransfer:  true,
 			AllowMicBridge:     true,
 			AllowCameraBridge:  true,
+			UseDirectUDP:       true,
+			PreferH264:         true,
 			AutoAcceptWithPIN:  false,
 			ReceiveFolder:      defaultReceiveFolder(),
 			DefaultQuality:     72,
@@ -186,6 +190,12 @@ func LoadFromDir(dataDir string) (*Config, error) {
 				}
 				if _, ok := sm["discoveryEnabled"]; !ok {
 					cfg.Settings.DiscoveryEnabled = true
+				}
+				if _, ok := sm["useDirectUdp"]; !ok {
+					cfg.Settings.UseDirectUDP = true
+				}
+				if _, ok := sm["preferH264"]; !ok {
+					cfg.Settings.PreferH264 = true
 				}
 			}
 		}

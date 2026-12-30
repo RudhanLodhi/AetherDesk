@@ -46,17 +46,21 @@ type AuthResult struct {
 	PendingApproval bool             `json:"pendingApproval,omitempty"`
 	Error           string           `json:"error,omitempty"`
 	SessionToken    string           `json:"sessionToken,omitempty"`
+	UDPPort         int              `json:"udpPort,omitempty"`
+	MediaSessionID  uint32           `json:"mediaSessionId,omitempty"`
 	Monitors        []winapi.Monitor `json:"monitors,omitempty"`
 	Capabilities    Capabilities     `json:"capabilities"`
 }
 
 type StreamConfig struct {
-	Streaming     bool `json:"streaming"`
-	MonitorIndex  int  `json:"monitorIndex"`
-	Quality       int  `json:"quality"`
-	FPS           int  `json:"fps"`
-	ScalePct      int  `json:"scalePct"` // 50, 75, 100
-	ForceKeyframe bool `json:"forceKeyframe"`
+	Streaming     bool   `json:"streaming"`
+	MonitorIndex  int    `json:"monitorIndex"`
+	Quality       int    `json:"quality"`
+	FPS           int    `json:"fps"`
+	ScalePct      int    `json:"scalePct"` // 50, 75, 100
+	Codec         string `json:"codec,omitempty"`       // "h264" or "mjpeg"
+	BitrateKbps   int    `json:"bitrateKbps,omitempty"` // target H.264 bitrate in kbps (e.g. 1500..12000)
+	ForceKeyframe bool   `json:"forceKeyframe"`
 }
 
 type MouseRelMsg struct {
