@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"image"
 	"image/png"
+	"runtime"
 	"sync"
 	"syscall"
 	"time"
@@ -47,6 +48,64 @@ type ClipboardItem struct {
 	Hash string
 }
 
+// Dedicated clipboard owner thread + hidden HWND_MESSAGE window.
+// Win32 REQUIRES a valid non-NULL HWND passed to OpenClipboard(hwnd) before EmptyClipboard + SetClipboardData;
+// passing NULL causes SetClipboardData to fail on Windows!
+type clipWriteJob struct {
+	kind  string
+	text  string
+	png   []byte
+	errCh chan error
+}
+
+var (
+	clipWorkerOnce sync.Once
+	clipJobCh      chan clipWriteJob
+)
+
+func ensureClipWorker() {
+	clipWorkerOnce.Do(func() {
+		clipJobCh = make(chan clipWriteJob, 16)
+		ready := make(chan struct{})
+		go func() {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+
+			hInst, _, _ := procGetModuleHandleW.Call(0)
+			clsName, _ := syscall.UTF16PtrFromString("AetherDeskClipOwner")
+			wc := wndClassExW{
+				CbSize:        uint32(unsafe.Sizeof(wndClassExW{})),
+				LpfnWndProc:   procDefWindowProcW.Addr(),
+				HInstance:     hInst,
+				LpszClassName: clsName,
+			}
+			_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
+
+			// HWND_MESSAGE = (HWND)-3
+			const hwndMessage = ^uintptr(2)
+			hwnd, _, _ := procCreateWindowExW.Call(
+				0,
+				uintptr(unsafe.Pointer(clsName)),
+				uintptr(unsafe.Pointer(clsName)),
+				0, 0, 0, 0, 0,
+				hwndMessage, 0, hInst, 0,
+			)
+			close(ready)
+
+			for job := range clipJobCh {
+				if job.kind == "text" {
+					job.errCh <- writeClipboardTextWithHwnd(hwnd, job.text)
+				} else if job.kind == "image" {
+					job.errCh <- writeClipboardPNGWithHwnd(hwnd, job.png)
+				} else {
+					job.errCh <- nil
+				}
+			}
+		}()
+		<-ready
+	})
+}
+
 type ClipboardMonitor struct {
 	mu              sync.Mutex
 	lastSeq         uint32
@@ -64,6 +123,7 @@ func ComputeClipboardHash(kind string, data []byte) string {
 }
 
 func NewClipboardMonitor(onChange func(item ClipboardItem)) *ClipboardMonitor {
+	ensureClipWorker()
 	seq, _, _ := procGetClipboardSequenceNumber.Call()
 	return &ClipboardMonitor{
 		lastSeq:  uint32(seq),
@@ -74,7 +134,8 @@ func NewClipboardMonitor(onChange func(item ClipboardItem)) *ClipboardMonitor {
 
 func (m *ClipboardMonitor) Start() {
 	go func() {
-		ticker := time.NewTicker(300 * time.Millisecond)
+		// Fast 150ms polling makes Ctrl+C on PC -> Ctrl+V on Laptop feel instantaneous!
+		ticker := time.NewTicker(150 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
@@ -91,7 +152,6 @@ func (m *ClipboardMonitor) Start() {
 				}
 				item, status := readClipboardWithRetry()
 				if status == clipBusy {
-					// Keep lastSeq unchanged so next tick immediately retries!
 					continue
 				}
 				m.mu.Lock()
@@ -155,12 +215,12 @@ const (
 	clipOK
 )
 
-func openClipboardWithRetry() bool {
-	for i := 0; i < 6; i++ {
-		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+func openClipboardWithRetry(hwnd uintptr) bool {
+	for i := 0; i < 8; i++ {
+		if r, _, _ := procOpenClipboard.Call(hwnd); r != 0 {
 			return true
 		}
-		time.Sleep(25 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
 	return false
 }
@@ -171,7 +231,7 @@ func ReadClipboard() (ClipboardItem, bool) {
 }
 
 func readClipboardWithRetry() (ClipboardItem, clipReadStatus) {
-	if !openClipboardWithRetry() {
+	if !openClipboardWithRetry(0) {
 		return ClipboardItem{}, clipBusy
 	}
 	defer procCloseClipboard.Call()
@@ -236,7 +296,21 @@ func readClipboardWithRetry() (ClipboardItem, clipReadStatus) {
 }
 
 func WriteClipboardText(text string) error {
-	if !openClipboardWithRetry() {
+	ensureClipWorker()
+	errCh := make(chan error, 1)
+	clipJobCh <- clipWriteJob{kind: "text", text: text, errCh: errCh}
+	return <-errCh
+}
+
+func WriteClipboardPNG(pngBytes []byte) error {
+	ensureClipWorker()
+	errCh := make(chan error, 1)
+	clipJobCh <- clipWriteJob{kind: "image", png: pngBytes, errCh: errCh}
+	return <-errCh
+}
+
+func writeClipboardTextWithHwnd(hwnd uintptr, text string) error {
+	if !openClipboardWithRetry(hwnd) {
 		return syscall.EBUSY
 	}
 	defer procCloseClipboard.Call()
@@ -267,12 +341,12 @@ func WriteClipboardText(text string) error {
 	return nil
 }
 
-func WriteClipboardPNG(pngBytes []byte) error {
+func writeClipboardPNGWithHwnd(hwnd uintptr, pngBytes []byte) error {
 	dib, ok := pngToDIB(pngBytes)
 	if !ok {
 		return nil
 	}
-	if !openClipboardWithRetry() {
+	if !openClipboardWithRetry(hwnd) {
 		return syscall.EBUSY
 	}
 	defer procCloseClipboard.Call()
@@ -328,7 +402,6 @@ func dibToPNG(dib []byte) ([]byte, bool) {
 		return nil, false
 	}
 
-	// Downscale 2x if image is very large (>2000px wide) to keep clipboard sync instant
 	step := 1
 	if w > 2200 || h > 2200 {
 		step = 2
