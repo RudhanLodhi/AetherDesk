@@ -32,6 +32,8 @@ type TrustedDevice struct {
 	DeviceID    string    `json:"deviceId"`
 	Name        string    `json:"name"`
 	Fingerprint string    `json:"fingerprint"`
+	LastIP      string    `json:"lastIp,omitempty"`
+	LastPort    int       `json:"lastPort,omitempty"`
 	AddedAt     time.Time `json:"addedAt"`
 }
 
@@ -436,6 +438,30 @@ func (c *Config) TrustDevice(deviceID, name, fingerprint string) {
 	}
 	c.mu.Unlock()
 	_ = c.Save()
+}
+
+func (c *Config) UpdateTrustedAddr(deviceID, ip string, port int) {
+	if deviceID == "" || ip == "" {
+		return
+	}
+	c.mu.Lock()
+	changed := false
+	for i := range c.TrustedDevices {
+		if c.TrustedDevices[i].DeviceID == deviceID {
+			if c.TrustedDevices[i].LastIP != ip || (port > 0 && c.TrustedDevices[i].LastPort != port) {
+				c.TrustedDevices[i].LastIP = ip
+				if port > 0 {
+					c.TrustedDevices[i].LastPort = port
+				}
+				changed = true
+			}
+			break
+		}
+	}
+	c.mu.Unlock()
+	if changed {
+		_ = c.Save()
+	}
 }
 
 func (c *Config) RemoveTrusted(deviceID string) {

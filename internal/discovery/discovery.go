@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os/exec"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -61,7 +63,7 @@ func New(cfg *config.Config) *Service {
 func (s *Service) Start() {
 	go s.listenLoop()
 	go s.broadcastLoop()
-	go s.activeScanLoop()
+	go s.startupGentleProbe()
 	go s.cleanupLoop()
 }
 
@@ -73,7 +75,6 @@ func (s *Service) Stop() {
 	}
 }
 
-// RegisterPeer records a discovered or incoming peer so both sides always see each other.
 func (s *Service) RegisterPeer(deviceID, deviceName, ip string, port int, fingerprint, osName string) {
 	if deviceID == "" || deviceID == s.cfg.DeviceID || ip == "" {
 		return
@@ -96,6 +97,7 @@ func (s *Service) RegisterPeer(deviceID, deviceName, ip string, port int, finger
 		LastSeen:         time.Now(),
 	}
 	s.mu.Unlock()
+	s.cfg.UpdateTrustedAddr(deviceID, ip, port)
 }
 
 func (s *Service) Peers() []Peer {
@@ -162,7 +164,7 @@ func (s *Service) listenLoop() {
 			case <-s.stopCh:
 				return
 			default:
-				time.Sleep(200 * time.Millisecond)
+				time.Sleep(250 * time.Millisecond)
 				continue
 			}
 		}
@@ -178,7 +180,6 @@ func (s *Service) listenLoop() {
 			continue
 		}
 
-		// Check if this is a newly seen peer so we immediately unicast our beacon back!
 		s.mu.RLock()
 		_, existed := s.peers[b.DeviceID]
 		s.mu.RUnlock()
@@ -200,7 +201,7 @@ type ifaceTarget struct {
 }
 
 func (s *Service) broadcastLoop() {
-	ticker := time.NewTicker(2 * time.Second)
+	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 
 	sendOnce := func() {
@@ -208,7 +209,6 @@ func (s *Service) broadcastLoop() {
 		if err != nil {
 			return
 		}
-		// 1. Send per-interface bound broadcasts (fixes multi-NIC / VPN / WSL routing!)
 		for _, it := range interfaceBroadcastTargets(s.cfg.DiscoveryPort) {
 			laddr := &net.UDPAddr{IP: it.localIP, Port: 0}
 			conn, err := net.DialUDP("udp4", laddr, it.bcastAddr)
@@ -218,14 +218,19 @@ func (s *Service) broadcastLoop() {
 			_, _ = conn.Write(payload)
 			_ = conn.Close()
 		}
-		// 2. Also unicast refresh to any already-known peers so flaky Wi-Fi broadcast never drops them
+		// Unicast heartbeat to already-discovered & trusted IPs (zero SYN flood!)
+		seenIPs := map[string]bool{}
 		s.mu.RLock()
-		knownIPs := make([]string, 0, len(s.peers))
 		for _, p := range s.peers {
-			knownIPs = append(knownIPs, p.IP)
+			seenIPs[p.IP] = true
 		}
 		s.mu.RUnlock()
-		for _, ipStr := range knownIPs {
+		for _, td := range s.cfg.ListTrusted() {
+			if td.LastIP != "" {
+				seenIPs[td.LastIP] = true
+			}
+		}
+		for ipStr := range seenIPs {
 			ip := net.ParseIP(ipStr)
 			if ip == nil {
 				continue
@@ -250,37 +255,96 @@ func (s *Service) broadcastLoop() {
 	}
 }
 
-// activeScanLoop periodically runs a fast TCP /peer/info scan on local /24 Wi-Fi subnets
-// as a bulletproof fallback when UDP broadcasts are filtered by router or Windows Firewall.
-func (s *Service) activeScanLoop() {
-	// Run immediately shortly after startup, then every 12s when 0 peers found (or 45s otherwise)
+// startupGentleProbe checks ONLY trusted peer IPs and active OS ARP neighbors once on startup.
+// Never blasts 254-IP SYN floods in the background (which trips home Wi-Fi router DoS protection!).
+func (s *Service) startupGentleProbe() {
 	select {
-	case <-time.After(1500 * time.Millisecond):
+	case <-time.After(1200 * time.Millisecond):
 	case <-s.stopCh:
 		return
 	}
-	s.ScanSubnetNow()
+	s.probeKnownAndARP()
+}
 
-	ticker := time.NewTicker(12 * time.Second)
-	defer ticker.Stop()
-	ticks := 0
-	for {
-		select {
-		case <-s.stopCh:
-			return
-		case <-ticker.C:
-			ticks++
-			s.mu.RLock()
-			count := len(s.peers)
-			s.mu.RUnlock()
-			if count == 0 || ticks%4 == 0 {
-				s.ScanSubnetNow()
+func (s *Service) probeKnownAndARP() {
+	localSet := map[string]bool{}
+	prefixes := map[string]bool{}
+	for _, ip := range LocalIPs() {
+		localSet[ip] = true
+		parts := strings.Split(ip, ".")
+		if len(parts) == 4 {
+			prefixes[parts[0]+"."+parts[1]+"."+parts[2]+"."] = true
+		}
+	}
+
+	targets := map[string]int{}
+	for _, td := range s.cfg.ListTrusted() {
+		if td.LastIP != "" && !localSet[td.LastIP] {
+			p := td.LastPort
+			if p <= 0 {
+				p = config.DefaultServicePort
+			}
+			targets[td.LastIP] = p
+		}
+	}
+	for _, arpIP := range readARPNeighborIPs() {
+		if localSet[arpIP] {
+			continue
+		}
+		for pref := range prefixes {
+			if strings.HasPrefix(arpIP, pref) && !strings.HasSuffix(arpIP, ".255") && !strings.HasSuffix(arpIP, ".1") {
+				if _, exists := targets[arpIP]; !exists {
+					targets[arpIP] = config.DefaultServicePort
+				}
 			}
 		}
 	}
+
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for ip, port := range targets {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(ip string, port int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			conn, err := net.DialTimeout("tcp4", fmt.Sprintf("%s:%d", ip, port), 350*time.Millisecond)
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+			s.probePeerInfo(ip, port)
+		}(ip, port)
+	}
+	wg.Wait()
 }
 
-// ScanSubnetNow probes local /24 LAN subnets on TCP 47891 in parallel (< 600ms total).
+var ipv4Re = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
+
+func readARPNeighborIPs() []string {
+	cmd := exec.Command("arp", "-a")
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var ips []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if !strings.Contains(strings.ToLower(line), "dynamic") {
+			continue
+		}
+		m := ipv4Re.FindStringSubmatch(line)
+		if len(m) > 1 && !seen[m[1]] {
+			seen[m[1]] = true
+			ips = append(ips, m[1])
+		}
+	}
+	return ips
+}
+
+// ScanSubnetNow is called ONLY when the user explicitly clicks "Scan LAN".
+// First checks trusted IPs & ARP neighbors (zero-flood), then gently paces remaining IPs if needed.
 func (s *Service) ScanSubnetNow() {
 	s.scanMu.Lock()
 	if s.scanning {
@@ -295,6 +359,16 @@ func (s *Service) ScanSubnetNow() {
 		s.scanMu.Unlock()
 	}()
 
+	// Stage 1: Instant zero-flood trusted + ARP neighbor check
+	s.probeKnownAndARP()
+	s.mu.RLock()
+	found := len(s.peers)
+	s.mu.RUnlock()
+	if found > 0 {
+		return
+	}
+
+	// Stage 2: Gentle low-concurrency paced probe on real LAN interfaces only (max 10 concurrent -> router-safe)
 	localIPs := LocalIPs()
 	localSet := make(map[string]bool, len(localIPs))
 	prefixes := make(map[string]bool)
@@ -308,7 +382,7 @@ func (s *Service) ScanSubnetNow() {
 
 	candidates := make([]string, 0, len(prefixes)*254)
 	for pref := range prefixes {
-		for host := 1; host <= 254; host++ {
+		for host := 2; host <= 254; host++ {
 			ip := fmt.Sprintf("%s.%d", pref, host)
 			if !localSet[ip] {
 				candidates = append(candidates, ip)
@@ -319,7 +393,6 @@ func (s *Service) ScanSubnetNow() {
 		return
 	}
 
-	// Fast parallel TCP connect probe (64 workers, 350ms timeout -> ~1.2s worst case, <0.4s typical)
 	ch := make(chan string, len(candidates))
 	for _, ip := range candidates {
 		ch <- ip
@@ -328,7 +401,7 @@ func (s *Service) ScanSubnetNow() {
 
 	port := config.DefaultServicePort
 	var wg sync.WaitGroup
-	workers := 64
+	workers := 10
 	if len(candidates) < workers {
 		workers = len(candidates)
 	}
@@ -342,7 +415,7 @@ func (s *Service) ScanSubnetNow() {
 					return
 				default:
 				}
-				conn, err := net.DialTimeout("tcp4", fmt.Sprintf("%s:%d", ip, port), 320*time.Millisecond)
+				conn, err := net.DialTimeout("tcp4", fmt.Sprintf("%s:%d", ip, port), 220*time.Millisecond)
 				if err != nil {
 					continue
 				}
@@ -395,7 +468,7 @@ func (s *Service) probePeerInfo(ip string, port int) {
 }
 
 func (s *Service) cleanupLoop() {
-	ticker := time.NewTicker(4 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -405,14 +478,23 @@ func (s *Service) cleanupLoop() {
 			now := time.Now()
 			s.mu.Lock()
 			for id, p := range s.peers {
-				// 25s grace period so brief Wi-Fi drops don't make discovered PCs disappear
-				if now.Sub(p.LastSeen) > 25*time.Second {
+				if now.Sub(p.LastSeen) > 30*time.Second {
 					delete(s.peers, id)
 				}
 			}
 			s.mu.Unlock()
 		}
 	}
+}
+
+func isVirtualInterface(name string) bool {
+	low := strings.ToLower(name)
+	for _, kw := range []string{"vethernet", "wsl", "hyper-v", "virtualbox", "vmware", "docker", "loopback", "tailscale", "zerotier", "hamachi", "bluetooth", "teredo", "isatap"} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func interfaceBroadcastTargets(port int) []ifaceTarget {
@@ -422,7 +504,7 @@ func interfaceBroadcastTargets(port int) []ifaceTarget {
 		return out
 	}
 	for _, iface := range ifaces {
-		if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 {
+		if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 || isVirtualInterface(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -451,6 +533,7 @@ func interfaceBroadcastTargets(port int) []ifaceTarget {
 	return out
 }
 
+// LocalIPs returns real physical LAN/Wi-Fi IPv4 addresses (excluding virtual switches like WSL/Hyper-V).
 func LocalIPs() []string {
 	var ips []string
 	ifaces, err := net.Interfaces()
@@ -458,7 +541,7 @@ func LocalIPs() []string {
 		return ips
 	}
 	for _, iface := range ifaces {
-		if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 {
+		if (iface.Flags&net.FlagUp) == 0 || (iface.Flags&net.FlagLoopback) != 0 || isVirtualInterface(iface.Name) {
 			continue
 		}
 		addrs, err := iface.Addrs()
