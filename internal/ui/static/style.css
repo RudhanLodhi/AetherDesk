@@ -556,36 +556,38 @@ textarea { width: 100%; resize: vertical; user-select: text; }
   overflow: visible;
 }
 .screen-toolbar select {
-  padding: 4px 8px;
+  padding: 4px 7px;
   font-size: 11.5px;
   height: 27px;
-  max-width: 170px;
+  max-width: 152px;
   border-radius: 7px;
 }
 .screen-toolbar .btn-sm {
-  padding: 4px 9px;
+  padding: 4px 7px;
   font-size: 11.5px;
   height: 27px;
   white-space: nowrap;
 }
-.toolbar-group { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.toolbar-group { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .peer-badge {
-  font-weight: 600; font-size: 12px; padding: 3px 9px; border-radius: 7px;
+  font-weight: 600; font-size: 11.5px; padding: 3px 8px; border-radius: 7px;
   background: var(--accent-soft); border: 1px solid var(--border-accent); color: var(--accent);
-  max-width: 175px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 138px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .hud-stats {
-  width: 206px;
+  width: 244px;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 7px;
+  gap: 6px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
-  font-size: 11px;
+  font-size: 10.8px;
   color: var(--muted);
-  padding: 4px 9px;
+  padding: 4px 8px;
   border-radius: 7px;
   background: var(--bg-inset);
   border: 1px solid var(--border);

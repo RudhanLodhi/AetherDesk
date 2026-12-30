@@ -267,12 +267,12 @@
             <div class="toolbar-group">
               <span class="peer-badge" id="screenPeerName">Not Connected</span>
               <select id="selMonitor" title="Switch remote monitor" disabled></select>
-              <select id="selQuality" title="Stream preset & resolution scale" disabled>
-                <option value="52|60|75">Game Mode (60 FPS • 75% • Low Latency)</option>
-                <option value="56|60|100">Game Native (60 FPS • 100%)</option>
-                <option value="72|30|100" selected>Balanced Desktop (30 FPS • 100%)</option>
-                <option value="86|30|100">Ultra Clarity (30 FPS • 100%)</option>
-                <option value="48|20|50">Low Bandwidth (20 FPS • 50%)</option>
+              <select id="selQuality" title="Stream preset, FPS, resolution &amp; bitrate" disabled>
+                <option value="56|60|75|6000">Game Mode (60 FPS • 75% • 6 Mbps)</option>
+                <option value="62|60|100|8000">Game Native (60 FPS • 100% • 8 Mbps)</option>
+                <option value="72|60|100|4000" selected>Balanced Desktop (60 FPS • 100% • 4 Mbps)</option>
+                <option value="86|30|100|10000">Ultra Clarity (30 FPS • 100% • 10 Mbps)</option>
+                <option value="48|60|50|1500">Low Bandwidth Wi-Fi (60 FPS • 50% • 1.5 Mbps)</option>
               </select>
             </div>
 
@@ -647,6 +647,22 @@
                     <div class="setting-sub">Allow receiving live remote webcam streams</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkAllowCam" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">Direct UDP Media Plane (Lowest Latency)</div>
+                    <div class="setting-sub">Stream video &amp; compressed audio over direct LAN UDP with zero TCP stalls</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkUseDirectUDP" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row">
+                  <div>
+                    <div class="setting-title">H.264 Hardware Video Compression</div>
+                    <div class="setting-sub">10–25× less Wi-Fi bandwidth &amp; smoother 60 FPS (falls back to MJPEG if unsupported)</div>
+                  </div>
+                  <label class="switch"><input type="checkbox" id="chkPreferH264" /><span class="slider"></span></label>
                 </div>
 
                 <div class="setting-row">

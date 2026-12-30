@@ -520,6 +520,8 @@ func (s *Server) handleUIWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.Type {
+		case "request_keyframe":
+			pc.RequestKeyframe()
 		case "stream_config", "audio_config", "input_mouse_move", "input_mouse_rel", "input_mouse_btn", "input_mouse_wheel", "input_key", "input_combo", "input_text", "release_all_keys":
 			var raw any
 			if len(env.Payload) > 0 {
@@ -748,6 +750,13 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		},
 		OnPong: func(rttMs int64) {
 			s.broadcastUI("peer_rtt", map[string]any{"rttMs": rttMs})
+		},
+		OnTransportStats: func(transport string, rttMs int64, lossPct int) {
+			s.broadcastUI("peer_transport", map[string]any{
+				"transport": transport,
+				"rttMs":     rttMs,
+				"lossPct":   lossPct,
+			})
 		},
 		OnStatus: func(status string) {
 			s.broadcastUI("connect_status", map[string]any{"status": status})

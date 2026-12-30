@@ -21,9 +21,18 @@
   let lastTrustedSig = "";
   let lastClipSig = "";
 
-  // Zero-queue frame dropper state
+  // Zero-queue MJPEG frame dropper + WebCodecs H.264 GPU decoder state
   let decodingVideo = false;
   let queuedVideoBuf = null;
+  const supportsWebCodecs = typeof VideoDecoder !== "undefined" && typeof EncodedVideoChunk !== "undefined";
+  let videoDecoder = null;
+  let h264Width = 0;
+  let h264Height = 0;
+  let h264WaitingKey = true;
+  let lastKeyframeReqAt = 0;
+  let activeCodecLabel = "";
+  let activeTransport = "TCP";
+  let lastLossPct = 0;
 
   // Input & HUD tracking
   let mouseButtonsHeld = new Set();
@@ -287,6 +296,7 @@
         else if (bytes[0] === 0x02) handleIncomingMicPacket(ev.data);
         else if (bytes[0] === 0x03) handleIncomingCamPacket(bytes);
         else if (bytes[0] === 0x04) handleIncomingSystemAudio(ev.data);
+        else if (bytes[0] === 0x05) handleIncomingH264Packet(ev.data);
         return;
       }
       try {
@@ -369,9 +379,18 @@
         break;
       }
       case "peer_rtt":
-        lastRttMs = payload.rttMs;
+        if (activeTransport !== "UDP") lastRttMs = payload.rttMs;
         lastPeerActivity = performance.now();
         $("unstableBanner").classList.add("hidden");
+        break;
+      case "peer_transport":
+        if (payload && payload.transport) {
+          activeTransport = String(payload.transport).toUpperCase();
+          if (payload.rttMs !== undefined) lastRttMs = payload.rttMs;
+          if (payload.lossPct !== undefined) lastLossPct = payload.lossPct;
+          lastPeerActivity = performance.now();
+          $("unstableBanner").classList.add("hidden");
+        }
         break;
       case "connect_status":
         $("modalStatus").textContent = payload.status;
@@ -389,8 +408,104 @@
     }
   }
 
-  // --- Zero-Queue Low-Latency Video Frame Renderer ---
+  // --- Hardware-Accelerated WebCodecs H.264 Decoder (0x05 Annex B) ---
+  function requestRemoteKeyframeThrottled() {
+    const now = performance.now();
+    if (now - lastKeyframeReqAt < 350) return;
+    lastKeyframeReqAt = now;
+    sendWS("request_keyframe", {});
+  }
+
+  function resetH264Decoder(askKeyframe = false) {
+    if (videoDecoder) {
+      try { if (videoDecoder.state !== "closed") videoDecoder.close(); } catch (_) {}
+      videoDecoder = null;
+    }
+    h264Width = 0;
+    h264Height = 0;
+    h264WaitingKey = true;
+    if (askKeyframe && activePeer) requestRemoteKeyframeThrottled();
+  }
+
+  function handleIncomingH264Packet(buf) {
+    if (!supportsWebCodecs || buf.byteLength < 16) return;
+    const view = new DataView(buf);
+    const isKey = (view.getUint8(1) & 0x01) !== 0;
+    const w = view.getUint16(2);
+    const h = view.getUint16(4);
+    if (w < 32 || h < 32) return;
+
+    activeCodecLabel = "H.264";
+    bytesInSec += buf.byteLength;
+    lastPeerActivity = performance.now();
+    $("unstableBanner").classList.add("hidden");
+
+    if (!videoDecoder || videoDecoder.state === "closed" || h264Width !== w || h264Height !== h) {
+      resetH264Decoder(false);
+      h264Width = w;
+      h264Height = h;
+      h264WaitingKey = true;
+      try {
+        videoDecoder = new VideoDecoder({
+          output: (frame) => {
+            const fw = frame.displayWidth || w;
+            const fh = frame.displayHeight || h;
+            if (canvas.width !== fw || canvas.height !== fh) {
+              canvas.width = fw;
+              canvas.height = fh;
+            }
+            canvas.classList.remove("hidden");
+            $("screenPlaceholder").classList.add("hidden");
+            $("streamBanner").classList.add("hidden");
+            ctx.drawImage(frame, 0, 0);
+            frame.close();
+            frameCount++;
+          },
+          error: () => {
+            resetH264Decoder(true);
+          },
+        });
+        videoDecoder.configure({
+          codec: "avc1.42E028", // Constrained Baseline Level 4.0 (up to 1080p60/2K)
+          avc: { format: "annexb" },
+          hardwareAcceleration: "prefer-hardware",
+          optimizeForLatency: true,
+        });
+      } catch (_) {
+        resetH264Decoder(false);
+        return;
+      }
+    }
+
+    if (h264WaitingKey) {
+      if (!isKey) {
+        requestRemoteKeyframeThrottled();
+        return;
+      }
+      h264WaitingKey = false;
+    }
+
+    if (videoDecoder.decodeQueueSize > 4 && !isKey) {
+      // Decoder queue falling behind -> snap immediately to a fresh IDR keyframe
+      resetH264Decoder(true);
+      return;
+    }
+
+    try {
+      const chunk = new EncodedVideoChunk({
+        type: isKey ? "key" : "delta",
+        timestamp: Math.round(performance.now() * 1000),
+        data: new Uint8Array(buf, 14),
+      });
+      videoDecoder.decode(chunk);
+    } catch (_) {
+      resetH264Decoder(true);
+    }
+  }
+
+  // --- Zero-Queue Low-Latency MJPEG Fallback Frame Renderer ---
   function handleIncomingVideoPacket(buf) {
+    activeCodecLabel = "MJPEG";
     if (decodingVideo) {
       // Drop older queued packet unless it was a keyframe and the new one isn't
       queuedVideoBuf = buf;
@@ -479,7 +594,9 @@
     frameCount = 0; bytesInSec = 0; lastHudTime = now;
     const rtt = lastRttMs !== null ? `${lastRttMs} ms` : "— ms";
     const label = fps === 0 ? "Idle" : `${fps} FPS`;
-    setHudStats(`${label} • ${rtt} • ${kbps} KB/s`, lastRttMs);
+    const prefix = activeCodecLabel ? `${activeTransport} ${activeCodecLabel} • ` : `${activeTransport} • `;
+    const lossTag = activeTransport === "UDP" && lastLossPct > 0 ? ` • ${lastLossPct}%L` : "";
+    setHudStats(`${prefix}${label} • ${rtt}${lossTag} • ${kbps} KB/s`, lastRttMs);
 
     if (lastPeerActivity > 0 && now - lastPeerActivity > 4500) {
       $("unstableBanner").classList.remove("hidden");
@@ -577,14 +694,22 @@
 
   function startStream(forceKeyframe = true) {
     if (!activePeer) return;
-    const [q, fps, scale] = $("selQuality").value.split("|").map(Number);
+    const parts = $("selQuality").value.split("|").map(Number);
+    const q = parts[0] || 65;
+    const fps = parts[1] || 60;
+    const scale = parts[2] || 100;
+    const bitrateKbps = parts[3] || 5000;
     const monIdx = parseInt($("selMonitor").value || "0", 10);
+    const wantH264 = supportsWebCodecs && (!state || state.settings.preferH264 !== false);
+    if (forceKeyframe) h264WaitingKey = true;
     sendWS("stream_config", {
       streaming: true,
       monitorIndex: monIdx,
       quality: q,
       fps: fps,
-      scalePct: scale || 100,
+      scalePct: scale,
+      codec: wantH264 ? "h264" : "mjpeg",
+      bitrateKbps: bitrateKbps,
       forceKeyframe: forceKeyframe,
     });
   }
@@ -620,6 +745,10 @@
       updateControlButton();
     } else {
       lastRttMs = null;
+      lastLossPct = 0;
+      activeTransport = "TCP";
+      activeCodecLabel = "";
+      resetH264Decoder(false);
       if (!reconnecting) {
         remoteAudioEnabled = false;
         updateRemoteAudioButton();
@@ -680,20 +809,81 @@
     if (sysAudioCtx.state === "suspended") await sysAudioCtx.resume().catch(() => {});
   }
 
+  const IMA_INDEX_TABLE = [-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8];
+  const IMA_STEP_TABLE = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+  ];
+
   async function handleIncomingSystemAudio(buf) {
     if (!remoteAudioEnabled || buf.byteLength < 8) return;
     const dv = new DataView(buf);
     const sampleRate = dv.getUint16(1) * 100 || 48000;
-    const channels = Math.max(1, Math.min(2, dv.getUint8(3) || 2));
-    const totalSamples = Math.floor((buf.byteLength - 4) / 2);
-    const frames = Math.floor(totalSamples / channels);
+    const fmtByte = dv.getUint8(3);
+    const codec = (fmtByte >> 4) & 0x0f;
+    const channels = Math.max(1, Math.min(2, (fmtByte & 0x0f) || 2));
+
+    let frames = 0;
+    if (codec === 1) {
+      if (buf.byteLength < 6 + channels * 3) return;
+      frames = dv.getUint16(4);
+    } else {
+      frames = Math.floor(Math.floor((buf.byteLength - 4) / 2) / channels);
+    }
     if (frames <= 0) return;
 
     await ensureSysAudioCtx(sampleRate);
     if (!sysAudioCtx || !remoteAudioEnabled) return;
 
     const audioBuf = sysAudioCtx.createBuffer(channels, frames, sampleRate);
-    if (channels === 2) {
+    if (codec === 1) {
+      // 4:1 Stateless IMA-ADPCM decode (fits 12ms stereo in one 587-byte UDP datagram!)
+      const pred = new Int32Array(channels);
+      const idx = new Int32Array(channels);
+      const chData = [];
+      for (let c = 0; c < channels; c++) {
+        const off = 6 + c * 3;
+        pred[c] = dv.getInt16(off, true);
+        idx[c] = Math.max(0, Math.min(88, dv.getUint8(off + 2)));
+        const arr = audioBuf.getChannelData(c);
+        arr[0] = pred[c] / 32768;
+        chData.push(arr);
+      }
+      const bytes = new Uint8Array(buf);
+      let inPos = 6 + channels * 3;
+      let lowHalf = true;
+      for (let f = 1; f < frames; f++) {
+        for (let c = 0; c < channels; c++) {
+          if (inPos >= bytes.length) break;
+          let code;
+          if (lowHalf) {
+            code = bytes[inPos] & 0x0f;
+            lowHalf = false;
+          } else {
+            code = (bytes[inPos] >> 4) & 0x0f;
+            inPos++;
+            lowHalf = true;
+          }
+          const step = IMA_STEP_TABLE[idx[c]];
+          let vpdiff = step >> 3;
+          if (code & 4) vpdiff += step;
+          if (code & 2) vpdiff += step >> 1;
+          if (code & 1) vpdiff += step >> 2;
+          let p = (code & 8) ? (pred[c] - vpdiff) : (pred[c] + vpdiff);
+          if (p > 32767) p = 32767;
+          else if (p < -32768) p = -32768;
+          pred[c] = p;
+          let ni = idx[c] + IMA_INDEX_TABLE[code];
+          if (ni < 0) ni = 0;
+          else if (ni > 88) ni = 88;
+          idx[c] = ni;
+          chData[c][f] = p / 32768;
+        }
+      }
+    } else if (channels === 2) {
       const left = audioBuf.getChannelData(0);
       const right = audioBuf.getChannelData(1);
       let off = 4;
@@ -1037,6 +1227,8 @@
     $("chkAllowFiles").checked = st.allowFileTransfer;
     $("chkAllowMic").checked = st.allowMicBridge;
     $("chkAllowCam").checked = st.allowCameraBridge;
+    $("chkUseDirectUDP").checked = st.useDirectUdp !== false;
+    $("chkPreferH264").checked = st.preferH264 !== false;
     $("chkAutoAccept").checked = st.autoAcceptWithPin;
     $("clipSyncChip").textContent = (st.syncClipboardText || st.syncClipboardImage) ? "Auto-Sync ON" : "Auto-Sync OFF";
 
@@ -2050,6 +2242,8 @@
       allowFileTransfer: $("chkAllowFiles").checked,
       allowMicBridge: $("chkAllowMic").checked,
       allowCameraBridge: $("chkAllowCam").checked,
+      useDirectUdp: $("chkUseDirectUDP").checked,
+      preferH264: $("chkPreferH264").checked,
       autoAcceptWithPin: $("chkAutoAccept").checked,
       receiveFolder: $("inputReceiveFolder").value.trim() || state.settings.receiveFolder,
       theme: document.documentElement.getAttribute("data-theme") || "midnight",
@@ -2058,7 +2252,7 @@
     toast("Sync & security preferences saved");
     refreshState();
   }
-  ["chkDiscoveryEnabled", "chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "chkAllowMic", "chkAllowCam", "chkAutoAccept"].forEach((id) => {
+  ["chkDiscoveryEnabled", "chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "chkAllowMic", "chkAllowCam", "chkUseDirectUDP", "chkPreferH264", "chkAutoAccept"].forEach((id) => {
     $(id).addEventListener("change", saveSettings);
   });
   $("btnSaveRecFolder").onclick = saveSettings;

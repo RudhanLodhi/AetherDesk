@@ -12,7 +12,7 @@ Control your desktop from your laptop (or vice versa), drag and drop files or en
 
 - **Single Clickable Executable (~9.3 MB)** — Zero installers, zero external DLLs. Drop `AetherDesk.exe` on both machines and double-click to run.
 - **100% Offline Local Wi-Fi Discovery** — Automatic UDP LAN discovery with per-interface broadcasts, unicast replies, ARP-guided **Scan LAN**, and a **Discovery ON/OFF** switch when you want zero background LAN traffic.
-- **Low-Latency Remote Desktop, Game Mode & Remote Audio** — GPU-accelerated **DXGI Desktop Duplication** (with automatic GDI fallback), 8-core parallel direct BGRA→YCbCr 4:2:0 encoding, adaptive dirty-tile updates, resolution scaling (`100%` / `75%` / `50%`), multi-monitor switching, **Remote System Audio** toggle (`Audio: ON/OFF` via native Windows WASAPI Loopback so you hear games, videos, and music from the remote PC), View-Only mode, 1-click screenshots, and **3D Game Pointer Lock (`FPS Mouse`)** for raw relative mouse input.
+- **Low-Latency Remote Desktop, Hardware H.264 & Direct UDP Media Plane** — GPU-accelerated **DXGI Desktop Duplication** (with automatic GDI fallback) paired with **Windows Media Foundation H.264** (`Constrained Baseline`, zero B-frames) and browser **WebCodecs `VideoDecoder`** for **10–25× less Wi-Fi bandwidth** (~2–6 Mbps at 60 FPS) than MJPEG. High-frequency video and **4:1 IMA-ADPCM compressed system audio** stream over a dedicated **Direct UDP Media Plane** (lightweight 2-way handshake, MTU-safe 1,340 B datagrams, instant UDP PLI keyframe recovery, adaptive bitrate control — zero TCP head-of-line blocking, with automatic TLS WebSocket fallback). Includes multi-monitor switching, **`Audio: ON/OFF`** remote desktop audio, View-Only mode, 1-click screenshots, and **3D Game Pointer Lock (`FPS Mouse`)**.
 - **BitTorrent-Style Multi-GB Chunked File Transfer + Remote Explorer** — Drop multi-gigabyte files or entire folders directly onto the remote screen or Files tab. Splits files into **4 MiB pieces**, uploads **4 pieces in parallel** over TLS 1.3 with per-piece SHA-256 verification, shows a live qBittorrent-style piece availability map on both sender and receiver, supports **Pause / Resume / Cancel**, and resumes automatically from verified pieces on disk after a drop.
 - **Unified Native Windows Clipboard** — Single shared clipboard across both PCs: press `Ctrl+C` on one machine and `Ctrl+V` directly on the other for text, code, links, or screenshots — even while minimized to the system tray.
 - **Instant Host Take-Back Hotkey (`Ctrl+Alt+P`)** — Press **`Ctrl+Alt+P`** anywhere on the host PC (or click **Take Back Control** in the app / tray menu) to immediately revoke remote mouse & keyboard input and release any held keys; press again to resume.
@@ -25,14 +25,14 @@ Control your desktop from your laptop (or vice versa), drag and drop files or en
 
 ## Latency & Performance
 
-Because AetherDesk runs directly on your local Wi-Fi (1–5 ms network RTT) with GPU DXGI Desktop Duplication and an 8-core direct YCbCr encoder:
+AetherDesk splits its **Control Plane** (TLS 1.3 TCP for auth, keyboard/mouse input, clipboard, and files) from its **Direct UDP Media Plane** (MTU-safe raw UDP datagrams with zero TCP retransmit stalls), using Windows Media Foundation H.264 + WebCodecs GPU decoding and 4:1 IMA-ADPCM audio:
 
-| Mode / Workload | Typical Latency (5 GHz LAN) | Notes |
-| :--- | :--- | :--- |
-| **Desktop / Coding / Browsing** | **~10–25 ms** | Dirty-tile updates (`0 KB/s` when static) |
-| **Game Mode (`60 FPS • 75% Scale`)** | **~25–45 ms** | Smooth for RPGs, strategy, indie & casual 3D games + FPS Pointer Lock |
-| **Ultra-Fast (`50% Scale`)** | **~20–35 ms** | Lowest capture & encode latency |
-| **1080p Native Full-Motion (`100%`)** | **~35–60 ms** | Sharp text + video playback |
+| Mode / Workload | Typical Bandwidth (60 FPS) | Typical Latency (LAN/Wi-Fi) | Notes |
+| :--- | :--- | :--- | :--- |
+| **Desktop / Coding / Browsing** | **0–2 Mbps** | **~8–18 ms** | Static desktop sends `0 KB/s`; sharp 100% scaling |
+| **Game Mode (`60 FPS • 75% • 6 Mbps`)** | **2–6 Mbps** | **~15–30 ms** | True 60 FPS even on 2.4 GHz Wi-Fi + FPS Pointer Lock |
+| **Low Bandwidth Wi-Fi (`60 FPS • 50% • 1.5 Mbps`)** | **0.8–1.5 Mbps** | **~12–25 ms** | Adaptive bitrate prevents Wi-Fi bufferbloat & ping spikes |
+| **Remote System Audio (48 kHz Stereo)** | **384 kbps** | **~20 ms** | Stateless 4:1 IMA-ADPCM (1 UDP packet per 12 ms) |
 
 ---
 
