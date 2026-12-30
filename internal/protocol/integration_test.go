@@ -347,11 +347,66 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 	}
 	t.Logf("Chunked swarm transfer finalized & verified: %s (%d bytes, %d pieces)", comp.FileName, comp.Size, comp.TotalPieces)
 
-	// 9. Trusted 1-click reconnect without PIN
+	// 9. Trusted 1-click reconnect without PIN + Host Ctrl+Alt+P control revocation + audio_config toggle
 	pc.Close()
-	pc2, err := protocol.ConnectToPeer(context.Background(), clientCfg, "127.0.0.1", serverCfg.ServicePort, "", serverCfg.Fingerprint(), protocol.PeerClientCallbacks{})
+	ctrlCh := make(chan protocol.ControlStateMsg, 4)
+	pc2, err := protocol.ConnectToPeer(context.Background(), clientCfg, "127.0.0.1", serverCfg.ServicePort, "", serverCfg.Fingerprint(), protocol.PeerClientCallbacks{
+		OnControlState: func(msg protocol.ControlStateMsg) {
+			ctrlCh <- msg
+		},
+	})
 	if err != nil {
 		t.Fatalf("trusted reconnect failed: %v", err)
 	}
-	pc2.Close()
+	defer pc2.Close()
+
+	// Toggle remote system audio on & off cleanly
+	if err := pc2.SendJSON("audio_config", "", protocol.AudioConfig{Enabled: true}); err != nil {
+		t.Fatalf("audio_config enable failed: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if err := pc2.SendJSON("audio_config", "", protocol.AudioConfig{Enabled: false}); err != nil {
+		t.Fatalf("audio_config disable failed: %v", err)
+	}
+
+	// Simulate host pressing Ctrl+Alt+P to take back control
+	peerSrv.NotifyControlState(false)
+	select {
+	case cs := <-ctrlCh:
+		if cs.Allowed {
+			t.Fatalf("expected Allowed=false on host take-back, got true")
+		}
+		t.Logf("Host control take-back verified: %q", cs.Message)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for control_state revocation")
+	}
+
+	peerSrv.NotifyControlState(true)
+	select {
+	case cs := <-ctrlCh:
+		if !cs.Allowed {
+			t.Fatalf("expected Allowed=true on host resume, got false")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for control_state resume")
+	}
+}
+
+func TestWindowsNativeClipboardRoundTrip(t *testing.T) {
+	prev, hadPrev := winapi.ReadClipboard()
+	defer func() {
+		if hadPrev && prev.Kind == "text" {
+			_ = winapi.WriteClipboardText(prev.Text)
+		}
+	}()
+
+	const marker = "AetherDesk-Shared-Clipboard-RoundTrip-OK-✓"
+	if err := winapi.WriteClipboardText(marker); err != nil {
+		t.Fatalf("WriteClipboardText failed: %v", err)
+	}
+	got, ok := winapi.ReadClipboard()
+	if !ok || got.Kind != "text" || got.Text != marker {
+		t.Fatalf("ReadClipboard mismatch: ok=%v kind=%q text=%q want=%q", ok, got.Kind, got.Text, marker)
+	}
+	t.Log("Native Windows HWND_MESSAGE clipboard write+read round-trip verified")
 }

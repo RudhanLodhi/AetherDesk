@@ -61,6 +61,11 @@
   let recvMediaActiveTimer = null;
   let recvCamDecoding = false;
 
+  // Remote System Audio Playback (WASAPI Loopback 0x04)
+  let remoteAudioEnabled = false;
+  let sysAudioCtx = null;
+  let sysNextPlayTime = 0;
+
   const $ = (id) => document.getElementById(id);
   const canvas = $("remoteCanvas");
   const ctx = canvas.getContext("2d", { alpha: false });
@@ -210,6 +215,7 @@
       case "manual-connect": switchTab("devices"); $("manualHost").focus(); break;
       case "copy-pin": copyOwnPIN(); break;
       case "rotate-pin": rotateOwnPIN(); break;
+      case "toggle-host-control": toggleHostControl(); break;
       case "disconnect-peer": disconnectActivePeer(); break;
       case "kill-switch": triggerKillSwitch(); break;
       case "tab-devices": switchTab("devices"); break;
@@ -280,6 +286,7 @@
         if (bytes[0] === 0x01) handleIncomingVideoPacket(ev.data);
         else if (bytes[0] === 0x02) handleIncomingMicPacket(ev.data);
         else if (bytes[0] === 0x03) handleIncomingCamPacket(bytes);
+        else if (bytes[0] === 0x04) handleIncomingSystemAudio(ev.data);
         return;
       }
       try {
@@ -338,6 +345,29 @@
           $("streamBanner").classList.add("hidden");
         }
         break;
+      case "control_state":
+        controlEnabled = !!(payload && payload.allowed);
+        updateControlButton();
+        if (!controlEnabled) {
+          releaseAllRemoteInputs();
+          if (document.pointerLockElement === canvas) document.exitPointerLock();
+          $("streamBannerText").textContent = (payload && payload.message) || "Host took back control (Ctrl+Alt+P).";
+          $("streamBanner").classList.remove("hidden");
+          toast((payload && payload.message) || "Host took back control (Ctrl+Alt+P)", "err");
+        } else {
+          $("streamBanner").classList.add("hidden");
+          toast((payload && payload.message) || "Remote control re-enabled by host");
+        }
+        break;
+      case "host_control_toggled": {
+        const allowed = !!(payload && payload.allowed);
+        if (state && state.settings) state.settings.allowRemoteControl = allowed;
+        $("chkAllowControl").checked = allowed;
+        updateHostControlButton(allowed);
+        toast(allowed ? "Remote control re-enabled (Ctrl+Alt+P)" : "Control taken back — remote input paused (Ctrl+Alt+P)", allowed ? "ok" : "err");
+        refreshState();
+        break;
+      }
       case "peer_rtt":
         lastRttMs = payload.rttMs;
         lastPeerActivity = performance.now();
@@ -522,6 +552,10 @@
         lastPeerActivity = performance.now();
         setActivePeer(res.peer);
         startStream(true);
+        if (remoteAudioEnabled) {
+          sendWS("audio_config", { enabled: true });
+          updateRemoteAudioButton();
+        }
         toast(`Reconnected to ${res.peer.deviceName}!`);
         return;
       }
@@ -556,7 +590,7 @@
   }
 
   function setScreenControlsEnabled(enabled) {
-    ["selMonitor", "selQuality", "btnControlMode", "btnFpsMouse", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
+    ["selMonitor", "selQuality", "btnControlMode", "btnRemoteAudio", "btnFpsMouse", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
       $(id).disabled = !enabled;
     });
   }
@@ -586,6 +620,11 @@
       updateControlButton();
     } else {
       lastRttMs = null;
+      if (!reconnecting) {
+        remoteAudioEnabled = false;
+        updateRemoteAudioButton();
+        if (sysAudioCtx) { sysAudioCtx.close().catch(() => {}); sysAudioCtx = null; sysNextPlayTime = 0; }
+      }
       if (document.pointerLockElement === canvas) document.exitPointerLock();
       $("connStatusPill").innerHTML = `<span class="pulse-dot offline"></span><span>LAN Ready</span>`;
       $("screenLiveDot").classList.add("hidden");
@@ -605,6 +644,82 @@
     const btn = $("btnControlMode");
     btn.textContent = controlEnabled ? "Control: ON" : "View Only";
     btn.classList.toggle("active-toggle", controlEnabled);
+  }
+
+  function updateRemoteAudioButton() {
+    const btn = $("btnRemoteAudio");
+    btn.textContent = remoteAudioEnabled ? "Audio: ON" : "Audio: OFF";
+    btn.classList.toggle("active-toggle", remoteAudioEnabled);
+    btn.classList.toggle("btn-secondary", remoteAudioEnabled);
+    btn.classList.toggle("btn-ghost", !remoteAudioEnabled);
+  }
+
+  function updateHostControlButton(allowed) {
+    const btn = $("btnHostToggleControl");
+    if (!btn) return;
+    btn.textContent = allowed ? "Take Back Control (Ctrl+Alt+P)" : "Resume Control (Ctrl+Alt+P)";
+    btn.classList.toggle("btn-danger-ghost", !allowed);
+    btn.classList.toggle("btn-secondary", allowed);
+  }
+
+  async function toggleHostControl() {
+    try {
+      const res = await api("/api/control/toggle", { method: "POST" });
+      updateHostControlButton(!!res.allowRemoteControl);
+    } catch (e) {
+      toast("Could not toggle host control: " + e.message, "err");
+    }
+  }
+
+  async function ensureSysAudioCtx(sampleRate) {
+    if (!sysAudioCtx || sysAudioCtx.sampleRate !== sampleRate) {
+      if (sysAudioCtx) sysAudioCtx.close().catch(() => {});
+      sysAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate });
+      sysNextPlayTime = sysAudioCtx.currentTime;
+    }
+    if (sysAudioCtx.state === "suspended") await sysAudioCtx.resume().catch(() => {});
+  }
+
+  async function handleIncomingSystemAudio(buf) {
+    if (!remoteAudioEnabled || buf.byteLength < 8) return;
+    const dv = new DataView(buf);
+    const sampleRate = dv.getUint16(1) * 100 || 48000;
+    const channels = Math.max(1, Math.min(2, dv.getUint8(3) || 2));
+    const totalSamples = Math.floor((buf.byteLength - 4) / 2);
+    const frames = Math.floor(totalSamples / channels);
+    if (frames <= 0) return;
+
+    await ensureSysAudioCtx(sampleRate);
+    if (!sysAudioCtx || !remoteAudioEnabled) return;
+
+    const audioBuf = sysAudioCtx.createBuffer(channels, frames, sampleRate);
+    if (channels === 2) {
+      const left = audioBuf.getChannelData(0);
+      const right = audioBuf.getChannelData(1);
+      let off = 4;
+      for (let i = 0; i < frames; i++) {
+        left[i] = dv.getInt16(off, true) / 32768;
+        right[i] = dv.getInt16(off + 2, true) / 32768;
+        off += 4;
+      }
+    } else {
+      const ch0 = audioBuf.getChannelData(0);
+      let off = 4;
+      for (let i = 0; i < frames; i++) {
+        ch0[i] = dv.getInt16(off, true) / 32768;
+        off += 2;
+      }
+    }
+
+    const src = sysAudioCtx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(sysAudioCtx.destination);
+    const now = sysAudioCtx.currentTime;
+    if (sysNextPlayTime < now || sysNextPlayTime > now + 0.14) {
+      sysNextPlayTime = now + 0.02; // Tight 20ms low-latency jitter buffer
+    }
+    src.start(sysNextPlayTime);
+    sysNextPlayTime += audioBuf.duration;
   }
 
   function releaseAllRemoteInputs() {
@@ -916,6 +1031,7 @@
     $("selfDiscChip").innerHTML = discOn ? `<span class="chip-dot"></span>Discoverable` : `Discovery OFF`;
 
     $("chkAllowControl").checked = st.allowRemoteControl;
+    updateHostControlButton(st.allowRemoteControl);
     $("chkSyncClipText").checked = st.syncClipboardText;
     $("chkSyncClipImage").checked = st.syncClipboardImage;
     $("chkAllowFiles").checked = st.allowFileTransfer;
@@ -1261,6 +1377,28 @@
     if (!controlEnabled) releaseAllRemoteInputs();
     updateControlButton();
   };
+  $("btnRemoteAudio").onclick = async () => {
+    if (!activePeer) return;
+    remoteAudioEnabled = !remoteAudioEnabled;
+    updateRemoteAudioButton();
+    if (remoteAudioEnabled) {
+      // Unlock Web Audio inside user gesture so browser autoplay policy never blocks sound
+      try {
+        if (!sysAudioCtx) {
+          sysAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+          sysNextPlayTime = sysAudioCtx.currentTime;
+        }
+        if (sysAudioCtx.state === "suspended") await sysAudioCtx.resume();
+      } catch (_) {}
+      sendWS("audio_config", { enabled: true });
+      toast(`Streaming remote system audio from ${activePeer.deviceName}`);
+    } else {
+      sendWS("audio_config", { enabled: false });
+      if (sysAudioCtx) { sysAudioCtx.close().catch(() => {}); sysAudioCtx = null; sysNextPlayTime = 0; }
+      toast("Remote system audio muted");
+    }
+  };
+  $("btnHostToggleControl").onclick = toggleHostControl;
   $("btnFitMode").onclick = () => {
     fitMode = !fitMode;
     canvas.classList.toggle("fit", fitMode);
@@ -1767,6 +1905,7 @@
     { label: "Theme: Claude Warm Dark", kbd: "Theme", run: () => runAppAction("theme-claude-dark") },
     { label: "Theme: Claude Parchment Light", kbd: "Theme", run: () => runAppAction("theme-claude-light") },
     { label: "Toggle 3D Game Pointer Lock (FPS Mouse)", kbd: "", run: togglePointerLock },
+    { label: "Host: Take Back / Toggle Remote Control", kbd: "Ctrl+Alt+P", run: toggleHostControl },
     { label: "Copy My 6-Digit Pair PIN", kbd: "Ctrl+Shift+P", run: copyOwnPIN },
     { label: "Open Local Received Files Folder", kbd: "Ctrl+O", run: () => runAppAction("open-received") },
     { label: "Save Remote Screenshot (PNG)", kbd: "Ctrl+S", run: saveRemoteScreenshot },
@@ -1822,6 +1961,7 @@
       <div class="info-kv"><span>Open Received Files Folder</span><kbd>Ctrl + O</kbd></div>
       <div class="info-kv"><span>Save Remote Screenshot</span><kbd>Ctrl + S</kbd></div>
       <div class="info-kv"><span>Toggle Fullscreen</span><kbd>F11</kbd></div>
+      <div class="info-kv"><span>Host Take Back / Toggle Control (Global)</span><kbd>Ctrl + Alt + P</kbd></div>
       <div class="info-kv"><span>Disconnect All Sessions</span><kbd>Ctrl + Shift + D</kbd></div>
     `);
   }

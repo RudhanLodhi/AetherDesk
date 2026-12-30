@@ -34,6 +34,8 @@ var (
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
 	procLoadIconW           = user32.NewProc("LoadIconW")
 	procMessageBoxW         = user32.NewProc("MessageBoxW")
+	procRegisterHotKey      = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey    = user32.NewProc("UnregisterHotKey")
 	procCreateIconFromResEx = user32.NewProc("CreateIconFromResourceEx")
 	procDestroyIcon         = user32.NewProc("DestroyIcon")
 	procGetModuleHandleW    = kernel32.NewProc("GetModuleHandleW")
@@ -46,10 +48,17 @@ const (
 	wmUser          = 0x0400
 	wmTrayCallback  = wmUser + 1
 	wmCommand       = 0x0111
+	wmHotKey        = 0x0312
 	wmDestroy       = 0x0002
 	wmLButtonDblClk = 0x0203
 	wmLButtonUp     = 0x0202
 	wmRButtonUp     = 0x0205
+
+	modAlt      = 0x0001
+	modControl  = 0x0002
+	modNoRepeat = 0x4000
+	vkP         = 0x50
+	hotkeyPause = 1
 
 	nimAdd    = 0x00000000
 	nimDelete = 0x00000002
@@ -67,8 +76,9 @@ const (
 	cmdOpenUI       = 1001
 	cmdCopyPIN      = 1002
 	cmdOpenReceived = 1003
-	cmdDisconnect   = 1004
-	cmdQuit         = 1005
+	cmdTakeControl  = 1004
+	cmdDisconnect   = 1005
+	cmdQuit         = 1006
 )
 
 type wndClassExW struct {
@@ -121,6 +131,7 @@ type TrayCallbacks struct {
 	OnOpenUI        func()
 	OnCopyPIN       func()
 	OnOpenReceived  func()
+	OnToggleControl func()
 	OnDisconnectAll func()
 	OnQuit          func()
 }
@@ -220,6 +231,11 @@ func RunTray(tooltip string, cb TrayCallbacks) *Tray {
 					showTrayMenu(hwnd)
 				}
 				return 0
+			case wmHotKey:
+				if uint32(wParam) == hotkeyPause && activeTray != nil && activeTray.cb.OnToggleControl != nil {
+					go activeTray.cb.OnToggleControl()
+				}
+				return 0
 			case wmCommand:
 				switch uint32(wParam & 0xFFFF) {
 				case cmdOpenUI:
@@ -233,6 +249,10 @@ func RunTray(tooltip string, cb TrayCallbacks) *Tray {
 				case cmdOpenReceived:
 					if activeTray != nil && activeTray.cb.OnOpenReceived != nil {
 						go activeTray.cb.OnOpenReceived()
+					}
+				case cmdTakeControl:
+					if activeTray != nil && activeTray.cb.OnToggleControl != nil {
+						go activeTray.cb.OnToggleControl()
 					}
 				case cmdDisconnect:
 					if activeTray != nil && activeTray.cb.OnDisconnectAll != nil {
@@ -286,6 +306,8 @@ func RunTray(tooltip string, cb TrayCallbacks) *Tray {
 		copy(t.nid.SzTip[:], tipU16)
 
 		_, _, _ = procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&t.nid)))
+		// Global hotkey Ctrl+Alt+P: lets the host PC instantly take back / toggle remote control anytime!
+		_, _, _ = procRegisterHotKey.Call(hwnd, hotkeyPause, modControl|modAlt|modNoRepeat, vkP)
 		close(ready)
 
 		var m msgStruct
@@ -317,6 +339,7 @@ func showTrayMenu(hwnd uintptr) {
 	addItem(cmdOpenUI, "Open AetherDesk")
 	addItem(cmdCopyPIN, "Copy 6-Digit Pair PIN")
 	addItem(cmdOpenReceived, "Open Received Files")
+	addItem(cmdTakeControl, "Take Back / Toggle Control (Ctrl+Alt+P)")
 	_, _, _ = procAppendMenuW.Call(hMenu, mfSeparator, 0, 0)
 	addItem(cmdDisconnect, "Disconnect All Sessions")
 	addItem(cmdQuit, "Quit AetherDesk")
@@ -335,6 +358,7 @@ func (t *Tray) Remove() {
 
 func (t *Tray) Close() {
 	if t != nil && t.hwnd != 0 {
+		_, _, _ = procUnregisterHotKey.Call(t.hwnd, hotkeyPause)
 		t.Remove()
 		if t.hIcon != 0 {
 			_, _, _ = procDestroyIcon.Call(t.hIcon)

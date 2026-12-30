@@ -39,6 +39,7 @@
               <button data-action="copy-pin"><span>Copy My 6-Digit PIN</span><kbd>Ctrl+Shift+P</kbd></button>
               <button data-action="rotate-pin"><span>Generate New Pair PIN</span></button>
               <div class="menu-sep"></div>
+              <button data-action="toggle-host-control"><span>Take Back / Toggle Host Control</span><kbd>Ctrl+Alt+P</kbd></button>
               <button data-action="disconnect-peer"><span>Disconnect Remote View</span></button>
               <button data-action="kill-switch" class="danger-item"><span>Disconnect All Sessions</span><kbd>Ctrl+Shift+D</kbd></button>
             </div>
@@ -224,7 +225,10 @@
                 </div>
 
                 <div class="incoming-section">
-                  <div class="section-label">Connected to This PC (<span id="incomingCount">0</span>)</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                    <div class="section-label" style="margin-bottom:0">Connected to This PC (<span id="incomingCount">0</span>)</div>
+                    <button class="btn btn-secondary btn-xs" id="btnHostToggleControl" title="Global shortcut: press Ctrl+Alt+P anytime to pause or resume remote control">Take Back Control (Ctrl+Alt+P)</button>
+                  </div>
                   <div id="incomingList" class="mini-list">
                     <div class="empty-mini">No remote devices currently connected.</div>
                   </div>
@@ -274,6 +278,7 @@
 
             <div class="toolbar-group">
               <button class="btn btn-sm btn-secondary active-toggle" id="btnControlMode" disabled>Control: ON</button>
+              <button class="btn btn-sm btn-ghost" id="btnRemoteAudio" title="Stream &amp; hear audio playing on the remote PC" disabled>Audio: OFF</button>
               <button class="btn btn-sm btn-ghost" id="btnFpsMouse" title="Lock pointer for 3D games (Esc to release)" disabled>FPS Mouse</button>
               <button class="btn btn-sm btn-ghost" id="btnFitMode" disabled>Fit</button>
               <button class="btn btn-sm btn-ghost" id="btnScreenshot" title="Save remote screenshot (Ctrl+S)" disabled>
@@ -504,7 +509,7 @@
                   </div>
                   <span class="chip chip-ok" id="clipSyncChip">Auto-Sync ON</span>
                 </div>
-                <p class="muted">Copied text and screenshots sync seamlessly across both machines in real time — even while AetherDesk runs quietly in the Windows System Tray.</p>
+                <p class="muted">Single shared Windows clipboard — press <strong>Ctrl+C</strong> on either PC and <strong>Ctrl+V</strong> directly on the other. Syncs text &amp; screenshots automatically in real time.</p>
 
                 <div class="section-label" style="margin-top:16px">Quick Send Text or Link</div>
                 <textarea id="clipQuickText" rows="5" placeholder="Paste text, code, or a URL here and push to both clipboards instantly…"></textarea>

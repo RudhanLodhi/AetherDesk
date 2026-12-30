@@ -97,6 +97,9 @@ func main() {
 		OnOpenReceived: func() {
 			winapi.OpenFolder(cfg.GetSettings().ReceiveFolder)
 		},
+		OnToggleControl: func() {
+			uiSrv.ToggleHostControl()
+		},
 		OnDisconnectAll: func() {
 			peerSrv.DisconnectAll()
 			uiSrv.DisconnectPeer()

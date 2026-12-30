@@ -136,6 +136,7 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/state", s.authMiddleware(s.handleState))
 	mux.HandleFunc("/api/scan", s.authMiddleware(s.handleScan))
 	mux.HandleFunc("/api/settings", s.authMiddleware(s.handleSettings))
+	mux.HandleFunc("/api/control/toggle", s.authMiddleware(s.handleToggleControl))
 	mux.HandleFunc("/api/pin/rotate", s.authMiddleware(s.handleRotatePIN))
 	mux.HandleFunc("/api/pin/set", s.authMiddleware(s.handleSetPIN))
 	mux.HandleFunc("/api/device/name", s.authMiddleware(s.handleSetDeviceName))
@@ -519,7 +520,7 @@ func (s *Server) handleUIWS(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.Type {
-		case "stream_config", "input_mouse_move", "input_mouse_rel", "input_mouse_btn", "input_mouse_wheel", "input_key", "input_combo", "input_text", "release_all_keys":
+		case "stream_config", "audio_config", "input_mouse_move", "input_mouse_rel", "input_mouse_btn", "input_mouse_wheel", "input_key", "input_combo", "input_text", "release_all_keys":
 			var raw any
 			if len(env.Payload) > 0 {
 				_ = json.Unmarshal(env.Payload, &raw)
@@ -583,11 +584,30 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) ToggleHostControl() bool {
+	st := s.cfg.GetSettings()
+	st.AllowRemoteControl = !st.AllowRemoteControl
+	s.cfg.UpdateSettings(st)
+	if s.peerSrv != nil {
+		s.peerSrv.NotifyControlState(st.AllowRemoteControl)
+	}
+	s.broadcastUI("host_control_toggled", map[string]any{
+		"allowed": st.AllowRemoteControl,
+	})
+	return st.AllowRemoteControl
+}
+
+func (s *Server) handleToggleControl(w http.ResponseWriter, r *http.Request) {
+	allowed := s.ToggleHostControl()
+	writeJSON(w, map[string]any{"ok": true, "allowRemoteControl": allowed})
+}
+
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	prev := s.cfg.GetSettings()
 	var st config.Settings
 	if err := json.NewDecoder(r.Body).Decode(&st); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -596,6 +616,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	s.cfg.UpdateSettings(st)
 	if !st.DiscoveryEnabled && s.disc != nil {
 		s.disc.ClearPeers()
+	}
+	if prev.AllowRemoteControl != st.AllowRemoteControl && s.peerSrv != nil {
+		s.peerSrv.NotifyControlState(st.AllowRemoteControl)
 	}
 	writeJSON(w, map[string]any{"ok": true, "settings": s.cfg.GetSettings()})
 }
@@ -708,6 +731,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		OnFrame: func(pkt []byte) {
 			s.broadcastFrame(pkt)
 		},
+		OnSystemAudio: func(pkt []byte) {
+			s.broadcastFrame(pkt)
+		},
 		OnMediaFrame: func(fromDevice string, pkt []byte) {
 			s.OnMediaFrame(fromDevice, pkt)
 		},
@@ -716,6 +742,9 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		},
 		OnStreamStatus: func(msg protocol.StreamStatusMsg) {
 			s.broadcastUI("stream_status", msg)
+		},
+		OnControlState: func(msg protocol.ControlStateMsg) {
+			s.broadcastUI("control_state", msg)
 		},
 		OnPong: func(rttMs int64) {
 			s.broadcastUI("peer_rtt", map[string]any{"rttMs": rttMs})
