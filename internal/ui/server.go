@@ -594,6 +594,9 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.cfg.UpdateSettings(st)
+	if !st.DiscoveryEnabled && s.disc != nil {
+		s.disc.ClearPeers()
+	}
 	writeJSON(w, map[string]any{"ok": true, "settings": s.cfg.GetSettings()})
 }
 

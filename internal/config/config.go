@@ -38,6 +38,7 @@ type TrustedDevice struct {
 }
 
 type Settings struct {
+	DiscoveryEnabled   bool   `json:"discoveryEnabled"`
 	AllowRemoteControl bool   `json:"allowRemoteControl"`
 	AllowViewOnly      bool   `json:"allowViewOnly"`
 	SyncClipboard      bool   `json:"syncClipboard"`
@@ -146,6 +147,7 @@ func LoadFromDir(dataDir string) (*Config, error) {
 		ServicePort:   DefaultServicePort,
 		DiscoveryPort: DefaultDiscoveryPort,
 		Settings: Settings{
+			DiscoveryEnabled:   true,
 			AllowRemoteControl: true,
 			AllowViewOnly:      true,
 			SyncClipboard:      true,
@@ -181,6 +183,9 @@ func LoadFromDir(dataDir string) (*Config, error) {
 				}
 				if _, ok := sm["allowCameraBridge"]; !ok {
 					cfg.Settings.AllowCameraBridge = true
+				}
+				if _, ok := sm["discoveryEnabled"]; !ok {
+					cfg.Settings.DiscoveryEnabled = true
 				}
 			}
 		}

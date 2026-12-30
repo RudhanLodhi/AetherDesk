@@ -63,8 +63,17 @@ func New(cfg *config.Config) *Service {
 func (s *Service) Start() {
 	go s.listenLoop()
 	go s.broadcastLoop()
-	go s.startupGentleProbe()
 	go s.cleanupLoop()
+}
+
+func (s *Service) IsEnabled() bool {
+	return s.cfg.GetSettings().DiscoveryEnabled
+}
+
+func (s *Service) ClearPeers() {
+	s.mu.Lock()
+	s.peers = make(map[string]*Peer)
+	s.mu.Unlock()
 }
 
 func (s *Service) Stop() {
@@ -176,6 +185,9 @@ func (s *Service) listenLoop() {
 		if err := json.Unmarshal(buf[:n], &b); err != nil {
 			continue
 		}
+		if !s.IsEnabled() {
+			continue
+		}
 		if b.Magic != beaconMagic || b.DeviceID == "" || b.DeviceID == s.cfg.DeviceID {
 			continue
 		}
@@ -205,6 +217,9 @@ func (s *Service) broadcastLoop() {
 	defer ticker.Stop()
 
 	sendOnce := func() {
+		if !s.IsEnabled() {
+			return
+		}
 		payload, err := s.makeBeaconBytes()
 		if err != nil {
 			return
@@ -253,17 +268,6 @@ func (s *Service) broadcastLoop() {
 			sendOnce()
 		}
 	}
-}
-
-// startupGentleProbe checks ONLY trusted peer IPs and active OS ARP neighbors once on startup.
-// Never blasts 254-IP SYN floods in the background (which trips home Wi-Fi router DoS protection!).
-func (s *Service) startupGentleProbe() {
-	select {
-	case <-time.After(1200 * time.Millisecond):
-	case <-s.stopCh:
-		return
-	}
-	s.probeKnownAndARP()
 }
 
 func (s *Service) probeKnownAndARP() {
@@ -346,6 +350,9 @@ func readARPNeighborIPs() []string {
 // ScanSubnetNow is called ONLY when the user explicitly clicks "Scan LAN".
 // First checks trusted IPs & ARP neighbors (zero-flood), then gently paces remaining IPs if needed.
 func (s *Service) ScanSubnetNow() {
+	if !s.IsEnabled() {
+		return
+	}
 	s.scanMu.Lock()
 	if s.scanning {
 		s.scanMu.Unlock()
