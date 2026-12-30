@@ -15,6 +15,7 @@ import (
 
 	"pc-share/internal/config"
 	"pc-share/internal/protocol"
+	"pc-share/internal/transfer"
 	"pc-share/internal/winapi"
 )
 
@@ -263,7 +264,82 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 		t.Fatal("timed out waiting for clipboard sync")
 	}
 
-	// 8. Trusted 1-click reconnect without PIN
+	// 8. BitTorrent-style Multi-Piece Parallel Chunked Transfer + Hash Rejection + Resume!
+	chunkPayload := bytes.Repeat([]byte("AetherDesk Multi-GB Chunked Swarm Piece Test 0123456789! "), 40000) // ~2.28 MB across 5 pieces of 512 KB
+	const pieceSize int64 = 512 * 1024
+	totalPieces := int((int64(len(chunkPayload)) + pieceSize - 1) / pieceSize)
+
+	initRes, err := pc.TransferInit(transfer.InitRequest{
+		TransferID:  "swarm-test-001",
+		FileName:    "LargeGameBackup.iso",
+		DestDir:     receiveDir,
+		TotalSize:   int64(len(chunkPayload)),
+		PieceSize:   pieceSize,
+		TotalPieces: totalPieces,
+	})
+	if err != nil || len(initRes.MissingPieces) != totalPieces {
+		t.Fatalf("TransferInit failed: err=%v missing=%d want=%d", err, len(initRes.MissingPieces), totalPieces)
+	}
+
+	// Send pieces 2 and 0 out-of-order first (verifying random-access WriteAt!)
+	sendOne := func(idx int, badHash bool) error {
+		start := int64(idx) * pieceSize
+		end := start + pieceSize
+		if end > int64(len(chunkPayload)) {
+			end = int64(len(chunkPayload))
+		}
+		part := chunkPayload[start:end]
+		sum := sha256.Sum256(part)
+		h := hex.EncodeToString(sum[:])
+		if badHash {
+			h = "0000000000000000000000000000000000000000000000000000000000000000"
+		}
+		_, err := pc.TransferPiece("swarm-test-001", idx, h, bytes.NewReader(part), int64(len(part)))
+		return err
+	}
+
+	// Bad SHA-256 hash MUST be rejected!
+	if err := sendOne(0, true); err == nil {
+		t.Fatal("expected corrupted piece hash to be rejected")
+	}
+	if err := sendOne(2, false); err != nil {
+		t.Fatalf("piece 2 failed: %v", err)
+	}
+	if err := sendOne(0, false); err != nil {
+		t.Fatalf("piece 0 failed: %v", err)
+	}
+
+	// Simulate reconnect/resume: re-init same TransferID -> receiver must report ONLY remaining missing pieces!
+	resumeRes, err := pc.TransferInit(transfer.InitRequest{
+		TransferID:  "swarm-test-001",
+		FileName:    "LargeGameBackup.iso",
+		DestDir:     receiveDir,
+		TotalSize:   int64(len(chunkPayload)),
+		PieceSize:   pieceSize,
+		TotalPieces: totalPieces,
+	})
+	if err != nil || !resumeRes.Resumed || resumeRes.ReceivedCount != 2 || len(resumeRes.MissingPieces) != totalPieces-2 {
+		t.Fatalf("Resume failed: err=%v resumed=%v rec=%d missing=%v", err, resumeRes.Resumed, resumeRes.ReceivedCount, resumeRes.MissingPieces)
+	}
+	t.Logf("Chunked resume verified: %d/%d already on disk, missing=%v", resumeRes.ReceivedCount, totalPieces, resumeRes.MissingPieces)
+
+	for _, idx := range resumeRes.MissingPieces {
+		if err := sendOne(idx, false); err != nil {
+			t.Fatalf("resumed piece %d failed: %v", idx, err)
+		}
+	}
+
+	comp, err := pc.TransferComplete("swarm-test-001")
+	if err != nil {
+		t.Fatalf("TransferComplete failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(comp.SavedPath)
+	if err != nil || !bytes.Equal(gotBytes, chunkPayload) {
+		t.Fatalf("assembled chunked file byte mismatch! err=%v got=%d want=%d", err, len(gotBytes), len(chunkPayload))
+	}
+	t.Logf("Chunked swarm transfer finalized & verified: %s (%d bytes, %d pieces)", comp.FileName, comp.Size, comp.TotalPieces)
+
+	// 9. Trusted 1-click reconnect without PIN
 	pc.Close()
 	pc2, err := protocol.ConnectToPeer(context.Background(), clientCfg, "127.0.0.1", serverCfg.ServicePort, "", serverCfg.Fingerprint(), protocol.PeerClientCallbacks{})
 	if err != nil {
