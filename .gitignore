@@ -2,6 +2,7 @@
 tools/
 aetherdesk-data/
 pc-share-data/
+monitor_*.log
 
 # Compiled binaries
 *.exe

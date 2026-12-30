@@ -81,6 +81,14 @@ func TestScreenCaptureDiffAndIcon(t *testing.T) {
 	if len(drives) == 0 {
 		t.Fatal("expected at least 1 logical drive")
 	}
+
+	// Regression test for Issue #1: calling ListMonitors > 2000 times must NEVER exhaust Go's Windows callback table!
+	for i := 0; i < 2500; i++ {
+		if len(winapi.ListMonitorsUncached()) == 0 {
+			t.Fatalf("ListMonitorsUncached returned 0 at iteration %d", i)
+		}
+	}
+	t.Log("Regression check passed: 2500x ListMonitorsUncached without syscall.NewCallback exhaustion")
 }
 
 func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {

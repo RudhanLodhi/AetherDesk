@@ -37,6 +37,7 @@
   // Auto-Reconnect state
   let lastConnectParams = null;
   let reconnecting = false;
+  let reconnectInFlight = false;
   let reconnectTimer = null;
   let reconnectAttempt = 0;
   const MAX_RECONNECT_ATTEMPTS = 25;
@@ -483,9 +484,11 @@
   }
 
   async function tryReconnectOnce() {
-    if (!reconnecting || !lastConnectParams) return;
+    if (!reconnecting || !lastConnectParams || reconnectInFlight) return;
+    reconnectInFlight = true;
     reconnectAttempt++;
     if (reconnectAttempt > MAX_RECONNECT_ATTEMPTS) {
+      reconnectInFlight = false;
       stopAutoReconnect();
       setActivePeer(null);
       toast(`Could not reconnect to ${lastConnectParams.deviceName}`, "err");
@@ -514,6 +517,7 @@
         },
       });
       if (res.ok && res.peer) {
+        reconnectInFlight = false;
         stopAutoReconnect();
         lastPeerActivity = performance.now();
         setActivePeer(res.peer);
@@ -522,6 +526,7 @@
         return;
       }
     } catch (_) {}
+    reconnectInFlight = false;
     if (reconnecting) {
       const backoff = Math.min(6000, 1800 + reconnectAttempt * 500);
       scheduleReconnectAttempt(backoff);

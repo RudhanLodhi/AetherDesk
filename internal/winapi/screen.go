@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"github.com/kirides/go-d3d/d3d11"
@@ -141,30 +142,68 @@ func VirtualDesktopBounds() (x, y, w, h int) {
 	return int(int32(vx)), int(int32(vy)), int(int32(vw)), int(int32(vh))
 }
 
-func ListMonitors() []Monitor {
-	var mons []Monitor
-	cb := syscall.NewCallback(func(hMon uintptr, hdc uintptr, lprc uintptr, lparam uintptr) uintptr {
-		var mi monitorInfoExW
-		mi.CbSize = uint32(unsafe.Sizeof(mi))
-		ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
-		if ret != 0 {
-			name := syscall.UTF16ToString(mi.SzDevice[:])
-			if name == "" {
-				name = fmt.Sprintf("Display %d", len(mons)+1)
+var (
+	monitorEnumMu   sync.Mutex
+	monitorEnumBuf  []Monitor
+	monitorCacheMu  sync.RWMutex
+	monitorCache    []Monitor
+	monitorCacheAt  time.Time
+	monitorEnumOnce sync.Once
+	monitorEnumCB   uintptr
+)
+
+func initMonitorCallback() {
+	monitorEnumOnce.Do(func() {
+		monitorEnumCB = syscall.NewCallback(func(hMon uintptr, hdc uintptr, lprc uintptr, lparam uintptr) uintptr {
+			var mi monitorInfoExW
+			mi.CbSize = uint32(unsafe.Sizeof(mi))
+			ret, _, _ := procGetMonitorInfoW.Call(hMon, uintptr(unsafe.Pointer(&mi)))
+			if ret != 0 {
+				name := syscall.UTF16ToString(mi.SzDevice[:])
+				if name == "" {
+					name = fmt.Sprintf("Display %d", len(monitorEnumBuf)+1)
+				}
+				monitorEnumBuf = append(monitorEnumBuf, Monitor{
+					Index:     len(monitorEnumBuf),
+					Name:      name,
+					X:         int(mi.RcMonitor.Left),
+					Y:         int(mi.RcMonitor.Top),
+					Width:     int(mi.RcMonitor.Right - mi.RcMonitor.Left),
+					Height:    int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
+					IsPrimary: (mi.DwFlags & monitorInfoPrimary) != 0,
+				})
 			}
-			mons = append(mons, Monitor{
-				Index:     len(mons),
-				Name:      name,
-				X:         int(mi.RcMonitor.Left),
-				Y:         int(mi.RcMonitor.Top),
-				Width:     int(mi.RcMonitor.Right - mi.RcMonitor.Left),
-				Height:    int(mi.RcMonitor.Bottom - mi.RcMonitor.Top),
-				IsPrimary: (mi.DwFlags & monitorInfoPrimary) != 0,
-			})
-		}
-		return 1
+			return 1
+		})
 	})
-	_, _, _ = procEnumDisplayMonitors.Call(0, 0, cb, 0)
+}
+
+// ListMonitors enumerates connected displays using a single reusable Win32 callback
+// (avoiding Go's 2000-slot Windows syscall.NewCallback limit!) with a short 2s cache.
+func ListMonitors() []Monitor {
+	monitorCacheMu.RLock()
+	if len(monitorCache) > 0 && time.Since(monitorCacheAt) < 2*time.Second {
+		out := make([]Monitor, len(monitorCache))
+		copy(out, monitorCache)
+		monitorCacheMu.RUnlock()
+		return out
+	}
+	monitorCacheMu.RUnlock()
+
+	return ListMonitorsUncached()
+}
+
+// ListMonitorsUncached forces an immediate EnumDisplayMonitors syscall while still reusing the single callback.
+func ListMonitorsUncached() []Monitor {
+	initMonitorCallback()
+
+	monitorEnumMu.Lock()
+	monitorEnumBuf = monitorEnumBuf[:0]
+	_, _, _ = procEnumDisplayMonitors.Call(0, 0, monitorEnumCB, 0)
+	mons := make([]Monitor, len(monitorEnumBuf))
+	copy(mons, monitorEnumBuf)
+	monitorEnumMu.Unlock()
+
 	if len(mons) == 0 {
 		vx, vy, vw, vh := VirtualDesktopBounds()
 		if vw > 0 && vh > 0 {
@@ -179,6 +218,13 @@ func ListMonitors() []Monitor {
 			})
 		}
 	}
+
+	monitorCacheMu.Lock()
+	monitorCache = make([]Monitor, len(mons))
+	copy(monitorCache, mons)
+	monitorCacheAt = time.Now()
+	monitorCacheMu.Unlock()
+
 	return mons
 }
 
