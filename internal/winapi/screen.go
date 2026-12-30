@@ -497,6 +497,22 @@ func encodeRegionDirectYCbCr(cur []byte, fullStride int, isRGBA bool, r tileRect
 	return buf.Bytes(), dstX, dstY, dstW, dstH
 }
 
+func (s *ScreenCapturer) safeDXGIGetImage(timeout uint) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("dxgi panic recovered: %v", r)
+		}
+	}()
+	// Verify bounds match before GetImage (prevents slice-bounds panic when a fullscreen game changes resolution!)
+	if bounds, bErr := s.dxgiDup.GetBounds(); bErr == nil && bounds.Dx() > 0 && bounds.Dy() > 0 {
+		if s.dxgiRGBA == nil || s.dxgiRGBA.Bounds().Dx() != bounds.Dx() || s.dxgiRGBA.Bounds().Dy() != bounds.Dy() {
+			s.dxgiRGBA = image.NewRGBA(image.Rect(0, 0, bounds.Dx(), bounds.Dy()))
+			s.dxgiHasImg = false
+		}
+	}
+	return s.dxgiDup.GetImage(s.dxgiRGBA, timeout)
+}
+
 // CaptureDiffPacket uses GPU DXGI Desktop Duplication when available (5-15ms!), falling back to GDI BitBlt cleanly.
 func (s *ScreenCapturer) CaptureDiffPacket(mon Monitor, quality int, scalePct int, forceKeyframe bool, timestampMs int64) ([]byte, int, error) {
 	s.mu.Lock()
@@ -513,13 +529,13 @@ func (s *ScreenCapturer) CaptureDiffPacket(mon Monitor, quality int, scalePct in
 	var w, h, stride int
 	isRGBA := false
 
-	// Primary Path: GPU-accelerated DXGI Desktop Duplication
+	// Primary Path: GPU-accelerated DXGI Desktop Duplication (panic-safe against fullscreen game mode switches!)
 	if s.ensureDXGI(mon) {
 		timeout := uint(16)
 		if forceKeyframe && !s.dxgiHasImg {
 			timeout = 120
 		}
-		err := s.dxgiDup.GetImage(s.dxgiRGBA, timeout)
+		err := s.safeDXGIGetImage(timeout)
 		if err == nil {
 			s.dxgiHasImg = true
 			w = s.dxgiRGBA.Bounds().Dx()
@@ -540,7 +556,7 @@ func (s *ScreenCapturer) CaptureDiffPacket(mon Monitor, quality int, scalePct in
 				return nil, 0, nil
 			}
 		} else {
-			// DXGI session lost (resolution change, UAC, lock screen) -> release & fall back to GDI cleanly
+			// DXGI session lost (resolution change, exclusive fullscreen game, UAC, lock screen) -> release & fall back to GDI cleanly
 			s.releaseDXGI()
 		}
 	}

@@ -846,6 +846,12 @@ func (ps *peerSession) updateStream(sc StreamConfig) {
 }
 
 func (ps *peerSession) streamLoop(stopCh chan struct{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			// Never let a screen-capture panic crash the host process
+			_ = r
+		}
+	}()
 	capturer := winapi.NewScreenCapturer()
 	defer capturer.Close()
 
