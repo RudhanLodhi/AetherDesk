@@ -24,9 +24,11 @@ import (
 
 type PeerClientCallbacks struct {
 	OnFrame        func(packet []byte)
+	OnSystemAudio  func(packet []byte)
 	OnMediaFrame   func(fromDevice string, packet []byte)
 	OnClipboard    func(msg ClipboardMsg)
 	OnStreamStatus func(msg StreamStatusMsg)
+	OnControlState func(msg ControlStateMsg)
 	OnPong         func(rttMs int64)
 	OnDisconnect   func(reason string)
 	OnStatus       func(status string)
@@ -308,6 +310,10 @@ func (pc *PeerClient) readLoop() {
 					if pc.cb.OnMediaFrame != nil {
 						pc.cb.OnMediaFrame(pc.DeviceName, data)
 					}
+				case 0x04:
+					if pc.cb.OnSystemAudio != nil {
+						pc.cb.OnSystemAudio(data)
+					}
 				}
 			}
 			continue
@@ -347,6 +353,11 @@ func (pc *PeerClient) readLoop() {
 			var sm StreamStatusMsg
 			if json.Unmarshal(env.Payload, &sm) == nil && pc.cb.OnStreamStatus != nil {
 				pc.cb.OnStreamStatus(sm)
+			}
+		case "control_state":
+			var cs ControlStateMsg
+			if json.Unmarshal(env.Payload, &cs) == nil && pc.cb.OnControlState != nil {
+				pc.cb.OnControlState(cs)
 			}
 		}
 	}

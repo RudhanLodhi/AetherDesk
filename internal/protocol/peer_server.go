@@ -79,6 +79,10 @@ type peerSession struct {
 	scalePct      int
 	forceKeyframe bool
 	streamStop    chan struct{}
+
+	audioMu      sync.Mutex
+	audioEnabled bool
+	audioStop    chan struct{}
 }
 
 func (ps *peerSession) sendJSON(msgType, reqID string, payload any) error {
@@ -283,6 +287,7 @@ func (s *PeerServer) DisconnectAll() {
 
 	for _, ps := range list {
 		ps.stopStream()
+		ps.stopAudio()
 		ps.releaseAllInputs()
 		_ = ps.conn.Close()
 	}
@@ -301,11 +306,35 @@ func (s *PeerServer) DisconnectSession(sessionID string) {
 	s.mu.Unlock()
 	if ok {
 		ps.stopStream()
+		ps.stopAudio()
 		ps.releaseAllInputs()
 		_ = ps.conn.Close()
 		if s.cb.OnSessionsChanged != nil {
 			s.cb.OnSessionsChanged()
 		}
+	}
+}
+
+// NotifyControlState pushes real-time remote-control state changes (e.g. host pressed Ctrl+Alt+P)
+// and immediately releases any held keys/mouse buttons when control is revoked.
+func (s *PeerServer) NotifyControlState(allowed bool) {
+	msg := ControlStateMsg{Allowed: allowed}
+	if allowed {
+		msg.Message = "Host restored remote control."
+	} else {
+		msg.Message = "Host took back control (View-Only) — press Ctrl+Alt+P on host to re-enable."
+	}
+	s.mu.RLock()
+	list := make([]*peerSession, 0, len(s.sessions))
+	for _, ps := range s.sessions {
+		list = append(list, ps)
+	}
+	s.mu.RUnlock()
+	for _, ps := range list {
+		if !allowed {
+			ps.releaseAllInputs()
+		}
+		_ = ps.sendJSON("control_state", "", msg)
 	}
 }
 
@@ -580,6 +609,7 @@ func (s *PeerServer) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		ps.stopStream()
+		ps.stopAudio()
 		ps.releaseAllInputs()
 		s.mu.Lock()
 		delete(s.sessions, ps.id)
@@ -666,6 +696,17 @@ func (s *PeerServer) handleMessage(ps *peerSession, m Envelope) {
 		if s.cb.OnSessionsChanged != nil {
 			s.cb.OnSessionsChanged()
 		}
+
+	case "audio_config":
+		var ac AudioConfig
+		if err := json.Unmarshal(m.Payload, &ac); err != nil {
+			return
+		}
+		if !settings.AllowViewOnly && !settings.AllowRemoteControl {
+			ps.stopAudio()
+			return
+		}
+		ps.updateAudio(ac.Enabled)
 
 	case "release_all_keys":
 		ps.releaseAllInputs()
@@ -788,6 +829,48 @@ func (ps *peerSession) currentMonitor() winapi.Monitor {
 		idx = 0
 	}
 	return mons[idx]
+}
+
+func (ps *peerSession) stopAudio() {
+	ps.audioMu.Lock()
+	defer ps.audioMu.Unlock()
+	ps.audioEnabled = false
+	if ps.audioStop != nil {
+		close(ps.audioStop)
+		ps.audioStop = nil
+	}
+}
+
+func (ps *peerSession) updateAudio(enabled bool) {
+	ps.audioMu.Lock()
+	if !enabled {
+		ps.audioEnabled = false
+		if ps.audioStop != nil {
+			close(ps.audioStop)
+			ps.audioStop = nil
+		}
+		ps.audioMu.Unlock()
+		return
+	}
+	if ps.audioEnabled && ps.audioStop != nil {
+		ps.audioMu.Unlock()
+		return
+	}
+	ps.audioEnabled = true
+	stopCh := make(chan struct{})
+	ps.audioStop = stopCh
+	ps.audioMu.Unlock()
+
+	go func() {
+		err := winapi.StreamSystemAudio(stopCh, func(pkt []byte) {
+			if err := ps.sendBinary(pkt); err != nil {
+				ps.stopAudio()
+			}
+		})
+		if err != nil {
+			ps.stopAudio()
+		}
+	}()
 }
 
 func (ps *peerSession) stopStream() {

@@ -69,6 +69,15 @@ type StreamStatusMsg struct {
 	Message string `json:"message,omitempty"`
 }
 
+type AudioConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
+type ControlStateMsg struct {
+	Allowed bool   `json:"allowed"`
+	Message string `json:"message,omitempty"`
+}
+
 type MouseMoveMsg struct {
 	NX float64 `json:"nx"`
 	NY float64 `json:"ny"`
