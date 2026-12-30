@@ -318,6 +318,9 @@
           api("/api/open-folder", { method: "POST", json: {} }).catch(() => {});
         });
         break;
+      case "transfer_progress":
+        handleRemoteReceiveProgress(payload);
+        break;
       case "clipboard_entry":
         if (state) { state.clipboardHistory = [payload, ...(state.clipboardHistory || [])].slice(0, 25); renderClipboardHistory(); }
         break;
@@ -474,19 +477,8 @@
     }
     $("reconnectSub").textContent = `Attempt ${reconnectAttempt}/${MAX_RECONNECT_ATTEMPTS} • Waiting for ${lastConnectParams.deviceName} (${lastConnectParams.host})…`;
 
-    // If router reassigned IP or peer moved interfaces, refresh IP by deviceId
-    if (reconnectAttempt % 3 === 0) {
-      try {
-        const scan = await api("/api/scan", { method: "POST" });
-        if (scan && scan.discoveredPeers) {
-          const match = scan.discoveredPeers.find((p) => p.deviceId === lastConnectParams.deviceId);
-          if (match) {
-            lastConnectParams.host = match.ip;
-            lastConnectParams.port = match.port;
-          }
-        }
-      } catch (_) {}
-    } else if (state && state.discoveredPeers && lastConnectParams.deviceId) {
+    // Check passive UDP/ARP discovery for updated IP (NEVER SYN-flood the router during reconnect!)
+    if (state && state.discoveredPeers && lastConnectParams.deviceId) {
       const match = state.discoveredPeers.find((p) => p.deviceId === lastConnectParams.deviceId);
       if (match) {
         lastConnectParams.host = match.ip;
@@ -513,7 +505,10 @@
         return;
       }
     } catch (_) {}
-    if (reconnecting) scheduleReconnectAttempt(2000);
+    if (reconnecting) {
+      const backoff = Math.min(6000, 1800 + reconnectAttempt * 500);
+      scheduleReconnectAttempt(backoff);
+    }
   }
 
   $("btnRetryNow").onclick = () => { if (reconnecting) { clearTimeout(reconnectTimer); tryReconnectOnce(); } };
@@ -1350,46 +1345,304 @@
     const b = $("navTransferCount"); b.textContent = activeTransfers; b.classList.toggle("hidden", activeTransfers <= 0);
   }
 
-  function uploadSingleFile(file, destDir, relDir) {
-    if (!activePeer) return toast("Connect to a device first to send files", "err");
-    activeTransfers++; updateTransferBadge();
+  // --- BitTorrent / qBittorrent-Style Parallel Chunked File Transfer Engine ---
+  const PIECE_SIZE = 4 * 1024 * 1024; // 4 MiB pieces
+  const PIECE_CONCURRENCY = 4;        // 4 parallel TLS 1.3 streams
+  const receiveCards = new Map();
+
+  async function sha256Hex(arrayBuffer) {
+    const digest = await crypto.subtle.digest("SHA-256", arrayBuffer);
+    return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function formatETA(sec) {
+    if (!isFinite(sec) || sec <= 0) return "--:--";
+    const s = Math.round(sec);
+    const m = Math.floor(s / 60);
+    const h = Math.floor(m / 60);
+    if (h > 0) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+    return `${String(m).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  }
+
+  // Renders qBittorrent-style piece availability bar (0=pending, 1=active, 2=verified, 3=retry)
+  function drawPieceMap(cvs, states) {
+    const w = cvs.width || 300;
+    const h = cvs.height || 10;
+    const c = cvs.getContext("2d");
+    c.clearRect(0, 0, w, h);
+    const n = states.length;
+    if (!n) return;
+    const colors = ["rgba(148,163,184,0.16)", "#38bdf8", "#34d399", "#fbbf24"];
+    if (n <= w) {
+      const pw = w / n;
+      for (let i = 0; i < n; i++) {
+        c.fillStyle = colors[states[i]] || colors[0];
+        c.fillRect(Math.floor(i * pw), 0, Math.max(1, Math.ceil(pw) - (n <= 80 ? 1 : 0)), h);
+      }
+    } else {
+      for (let x = 0; x < w; x++) {
+        const idx = Math.floor((x / w) * n);
+        c.fillStyle = colors[states[idx]] || colors[0];
+        c.fillRect(x, 0, 1, h);
+      }
+    }
+  }
+
+  function handleRemoteReceiveProgress(ev) {
+    if (!ev || !ev.transferId) return;
     const list = $("transferList");
     if (list.querySelector(".empty-mini")) list.innerHTML = "";
+
+    let card = receiveCards.get(ev.transferId);
+    if (!card) {
+      const row = document.createElement("div");
+      row.className = "transfer-item";
+      row.innerHTML = `
+        <div class="transfer-top">
+          <span class="transfer-name" title="${escapeHtml(ev.fileName)}">⬇ ${escapeHtml(ev.fileName)}</span>
+          <span class="mono muted pct">0%</span>
+        </div>
+        <canvas class="piece-map" width="300" height="10"></canvas>
+        <div class="transfer-meta mono">
+          <span class="sub">From ${escapeHtml(ev.fromDevice || "Peer")} • ${formatBytes(ev.totalSize)}</span>
+          <span class="pieces">0/${ev.totalPieces} pcs</span>
+        </div>
+      `;
+      list.prepend(row);
+      card = {
+        row,
+        cvs: row.querySelector("canvas"),
+        states: new Uint8Array(Math.max(1, ev.totalPieces)),
+        startTime: performance.now(),
+      };
+      receiveCards.set(ev.transferId, card);
+    }
+
+    if (ev.pieceIndex >= 0 && ev.pieceIndex < card.states.length) {
+      card.states[ev.pieceIndex] = 2;
+    }
+    if (ev.state === "done") {
+      card.states.fill(2);
+      card.row.querySelector(".pct").textContent = "Verified ✓";
+      card.row.querySelector(".pieces").textContent = `${ev.totalPieces}/${ev.totalPieces} pcs`;
+      drawPieceMap(card.cvs, card.states);
+      receiveCards.delete(ev.transferId);
+      return;
+    }
+    if (ev.state === "cancelled") {
+      card.row.querySelector(".pct").textContent = "Cancelled";
+      receiveCards.delete(ev.transferId);
+      return;
+    }
+    const pct = ev.totalPieces > 0 ? Math.round((ev.receivedCount / ev.totalPieces) * 100) : 0;
+    const elapsed = Math.max(0.2, (performance.now() - card.startTime) / 1000);
+    const mbps = (ev.receivedBytes / (1024 * 1024) / elapsed).toFixed(1);
+    card.row.querySelector(".pct").textContent = `${pct}% • ${mbps} MB/s`;
+    card.row.querySelector(".pieces").textContent = `${ev.receivedCount}/${ev.totalPieces} pcs`;
+    drawPieceMap(card.cvs, card.states);
+  }
+
+  async function uploadSingleFile(file, destDir, relDir) {
+    if (!activePeer) return toast("Connect to a device first to send files", "err");
+    activeTransfers++; updateTransferBadge();
+
+    const list = $("transferList");
+    if (list.querySelector(".empty-mini")) list.innerHTML = "";
+
+    const totalSize = file.size;
+    const pieceSize = totalSize > 0 && totalSize < PIECE_SIZE ? totalSize : PIECE_SIZE;
+    const totalPieces = totalSize === 0 ? 1 : Math.ceil(totalSize / pieceSize);
+
+    // Deterministic ID enables instant resume if the same multi-GB file is re-dropped after a disconnect!
+    const idSeed = new TextEncoder().encode(`${file.name}|${totalSize}|${file.lastModified}|${relDir || ""}`);
+    const transferId = (await sha256Hex(idSeed)).slice(0, 24);
+
+    const displayName = relDir ? `${relDir}/${file.name}` : file.name;
     const row = document.createElement("div");
     row.className = "transfer-item";
-    const displayName = relDir ? `${relDir}/${file.name}` : file.name;
-    row.innerHTML = `<div class="transfer-top"><span class="transfer-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span><span class="mono muted pct">0%</span></div><div class="progress-track"><div class="progress-fill" style="width:0%"></div></div>`;
+    row.innerHTML = `
+      <div class="transfer-top">
+        <span class="transfer-name" title="${escapeHtml(displayName)}">⬆ ${escapeHtml(displayName)}</span>
+        <div class="transfer-controls">
+          <button class="btn btn-secondary btn-xs btn-pause">Pause</button>
+          <button class="btn btn-danger-ghost btn-xs btn-cancel">✕</button>
+        </div>
+      </div>
+      <canvas class="piece-map" width="300" height="10"></canvas>
+      <div class="transfer-meta mono">
+        <span class="status">Initializing…</span>
+        <span class="pieces">0/${totalPieces} pcs</span>
+      </div>
+    `;
     list.prepend(row);
 
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", `/api/remote/upload?name=${encodeURIComponent(file.name)}&dest=${encodeURIComponent(destDir || "")}&rel=${encodeURIComponent(relDir || "")}&token=${encodeURIComponent(TOKEN)}`);
-    xhr.setRequestHeader("X-Local-Token", TOKEN);
-    const startTime = performance.now();
-    xhr.upload.onprogress = (ev) => {
-      if (ev.lengthComputable) {
-        const pct = Math.round((ev.loaded / ev.total) * 100);
-        const mbps = (ev.loaded / (1024 * 1024) / Math.max(0.1, (performance.now() - startTime) / 1000)).toFixed(1);
-        row.querySelector(".pct").textContent = `${pct}% • ${mbps} MB/s`;
-        row.querySelector(".progress-fill").style.width = `${pct}%`;
-      }
+    const cvs = row.querySelector("canvas");
+    const statusEl = row.querySelector(".status");
+    const piecesEl = row.querySelector(".pieces");
+    const btnPause = row.querySelector(".btn-pause");
+    const btnCancel = row.querySelector(".btn-cancel");
+
+    const pieceStates = new Uint8Array(totalPieces); // 0=pending, 1=sending, 2=done, 3=retry
+    drawPieceMap(cvs, pieceStates);
+
+    let paused = false;
+    let cancelled = false;
+    let resumeResolvers = [];
+
+    const waitIfPaused = () => {
+      if (!paused) return Promise.resolve();
+      return new Promise((res) => resumeResolvers.push(res));
     };
-    const finish = () => { activeTransfers = Math.max(0, activeTransfers - 1); updateTransferBadge(); };
-    xhr.onload = () => {
-      finish();
-      if (xhr.status === 200) {
-        row.querySelector(".pct").textContent = "Verified ✓";
-        row.querySelector(".progress-fill").style.width = "100%";
-        row.querySelector(".progress-fill").style.background = "var(--ok)";
-        toast(`Sent "${file.name}" to ${activePeer.deviceName}`);
-        if (document.querySelector("#view-files.active")) loadRemoteDir(currentRemotePath);
+
+    btnPause.onclick = () => {
+      paused = !paused;
+      btnPause.textContent = paused ? "Resume" : "Pause";
+      if (!paused) {
+        resumeResolvers.forEach((r) => r());
+        resumeResolvers = [];
       } else {
-        row.querySelector(".pct").textContent = "Failed";
-        row.querySelector(".progress-fill").style.background = "var(--danger)";
-        toast(`Failed to send "${file.name}"`, "err");
+        statusEl.textContent = `Paused • ${verifiedCount}/${totalPieces} pcs`;
       }
     };
-    xhr.onerror = () => { finish(); row.querySelector(".pct").textContent = "Error"; row.querySelector(".progress-fill").style.background = "var(--danger)"; };
-    xhr.send(file);
+
+    btnCancel.onclick = async () => {
+      cancelled = true;
+      paused = false;
+      resumeResolvers.forEach((r) => r());
+      resumeResolvers = [];
+      statusEl.textContent = "Cancelled";
+      btnPause.disabled = true;
+      btnCancel.disabled = true;
+      await api(`/api/remote/transfer/cancel?id=${encodeURIComponent(transferId)}`, { method: "POST" }).catch(() => {});
+    };
+
+    let verifiedCount = 0;
+    let bytesTransferredThisRun = 0;
+    const runStart = performance.now();
+
+    const updateUI = () => {
+      drawPieceMap(cvs, pieceStates);
+      const pct = Math.round((verifiedCount / totalPieces) * 100);
+      const elapsed = Math.max(0.2, (performance.now() - runStart) / 1000);
+      const bps = bytesTransferredThisRun / elapsed;
+      const mbps = (bps / (1024 * 1024)).toFixed(1);
+      const remBytes = Math.max(0, (totalPieces - verifiedCount) * pieceSize);
+      const eta = bps > 0 ? formatETA(remBytes / bps) : "--:--";
+      if (!paused && !cancelled) {
+        statusEl.textContent = `${pct}% • ${mbps} MB/s • ETA ${eta}`;
+      }
+      piecesEl.textContent = `${verifiedCount}/${totalPieces} pcs`;
+    };
+
+    try {
+      const initResp = await api("/api/remote/transfer/init", {
+        method: "POST",
+        json: {
+          transferId,
+          fileName: file.name,
+          relPath: relDir || "",
+          destDir: destDir || "",
+          totalSize,
+          pieceSize,
+          totalPieces,
+        },
+      });
+
+      const missingSet = new Set(initResp.missingPieces || []);
+      for (let i = 0; i < totalPieces; i++) {
+        if (!missingSet.has(i)) {
+          pieceStates[i] = 2;
+          verifiedCount++;
+        }
+      }
+      if (initResp.resumed) {
+        toast(`Resuming "${file.name}" from ${verifiedCount}/${totalPieces} verified pieces!`);
+      }
+      updateUI();
+
+      const queue = (initResp.missingPieces || []).slice();
+      let fatalErr = null;
+
+      const sendPiece = async (idx) => {
+        const start = idx * pieceSize;
+        const end = Math.min(totalSize, start + pieceSize);
+        const blob = file.slice(start, end);
+        const buf = await blob.arrayBuffer();
+        const hash = await sha256Hex(buf);
+
+        for (let attempt = 1; attempt <= 5; attempt++) {
+          if (cancelled) return;
+          await waitIfPaused();
+          if (cancelled) return;
+
+          pieceStates[idx] = attempt === 1 ? 1 : 3;
+          drawPieceMap(cvs, pieceStates);
+
+          try {
+            const res = await fetch(
+              `/api/remote/transfer/piece?id=${encodeURIComponent(transferId)}&index=${idx}&sha256=${hash}&token=${encodeURIComponent(TOKEN)}`,
+              {
+                method: "POST",
+                headers: { "X-Local-Token": TOKEN, "X-Piece-SHA256": hash },
+                body: buf,
+              }
+            );
+            if (!res.ok) throw new Error(await res.text());
+            pieceStates[idx] = 2;
+            verifiedCount++;
+            bytesTransferredThisRun += buf.byteLength;
+            updateUI();
+            return;
+          } catch (err) {
+            if (attempt === 5) throw err;
+            pieceStates[idx] = 3;
+            drawPieceMap(cvs, pieceStates);
+            await new Promise((r) => setTimeout(r, attempt * 1000));
+          }
+        }
+      };
+
+      const worker = async () => {
+        while (!cancelled && !fatalErr && queue.length > 0) {
+          await waitIfPaused();
+          if (cancelled || fatalErr) return;
+          const idx = queue.shift();
+          if (idx === undefined) return;
+          try {
+            await sendPiece(idx);
+          } catch (err) {
+            fatalErr = err;
+            return;
+          }
+        }
+      };
+
+      const workers = Array.from({ length: Math.min(PIECE_CONCURRENCY, Math.max(1, queue.length)) }, () => worker());
+      await Promise.all(workers);
+
+      if (cancelled) return;
+      if (fatalErr) throw fatalErr;
+
+      await api(`/api/remote/transfer/complete?id=${encodeURIComponent(transferId)}`, { method: "POST" });
+      pieceStates.fill(2);
+      drawPieceMap(cvs, pieceStates);
+      const totalSec = Math.max(0.1, (performance.now() - runStart) / 1000);
+      const avgMbps = (totalSize / (1024 * 1024) / totalSec).toFixed(1);
+      statusEl.textContent = `Done ✓ (${formatBytes(totalSize)} • ${avgMbps} MB/s)`;
+      piecesEl.textContent = `${totalPieces}/${totalPieces} pcs`;
+      btnPause.classList.add("hidden");
+      btnCancel.classList.add("hidden");
+      toast(`Sent "${file.name}" (${totalPieces} verified chunks) to ${activePeer.deviceName}`);
+      if (document.querySelector("#view-files.active")) loadRemoteDir(currentRemotePath);
+    } catch (e) {
+      if (!cancelled) {
+        statusEl.textContent = `Error (re-drop to resume): ${e.message}`;
+        toast(`Transfer paused/failed for "${file.name}" — re-drop to resume`, "err");
+      }
+    } finally {
+      activeTransfers = Math.max(0, activeTransfers - 1);
+      updateTransferBadge();
+    }
   }
 
   // --- Remote File Explorer ---
