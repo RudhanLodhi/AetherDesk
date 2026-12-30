@@ -485,9 +485,11 @@ func AddLANFirewallRules(discoveryPort, servicePort int) error {
 	script := fmt.Sprintf(
 		`-NoProfile -Command "netsh advfirewall firewall delete rule name='AetherDesk LAN Discovery' 2>$null; `+
 			`netsh advfirewall firewall delete rule name='AetherDesk Encrypted Link' 2>$null; `+
+			`netsh advfirewall firewall delete rule name='AetherDesk Fast UDP Media' 2>$null; `+
 			`netsh advfirewall firewall add rule name='AetherDesk LAN Discovery' dir=in action=allow protocol=UDP localport=%d profile=private,domain; `+
-			`netsh advfirewall firewall add rule name='AetherDesk Encrypted Link' dir=in action=allow protocol=TCP localport=%d profile=private,domain"`,
-		discoveryPort, servicePort,
+			`netsh advfirewall firewall add rule name='AetherDesk Encrypted Link' dir=in action=allow protocol=TCP localport=%d profile=private,domain; `+
+			`netsh advfirewall firewall add rule name='AetherDesk Fast UDP Media' dir=in action=allow protocol=UDP localport=%d profile=private,domain"`,
+		discoveryPort, servicePort, servicePort,
 	)
 	args, _ := syscall.UTF16PtrFromString(script)
 	r, _, _ := procShellExecuteW.Call(0, uintptr(unsafe.Pointer(verb)), uintptr(unsafe.Pointer(exe)), uintptr(unsafe.Pointer(args)), 0, 0)

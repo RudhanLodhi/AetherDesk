@@ -144,13 +144,9 @@ func encodeLoopbackPCM(dataPtr *byte, frames, srcCh, outCh, bps int, srCode uint
 	rawLen := frames * srcCh * bytesPerSample
 	raw := unsafe.Slice(dataPtr, rawLen)
 
-	pkt := make([]byte, 4+frames*outCh*2)
-	pkt[0] = 0x04
-	binary.BigEndian.PutUint16(pkt[1:3], srCode)
-	pkt[3] = byte(outCh)
-
+	samples := make([]int16, frames*outCh)
 	hasSignal := false
-	outPos := 4
+	outPos := 0
 	if bytesPerSample == 4 {
 		// Standard Windows WASAPI shared mix format: 32-bit IEEE float
 		for f := 0; f < frames; f++ {
@@ -168,8 +164,8 @@ func encodeLoopbackPCM(dataPtr *byte, frames, srcCh, outCh, bps int, srCode uint
 				if s16 > 12 || s16 < -12 {
 					hasSignal = true
 				}
-				binary.LittleEndian.PutUint16(pkt[outPos:outPos+2], uint16(s16))
-				outPos += 2
+				samples[outPos] = s16
+				outPos++
 			}
 		}
 	} else {
@@ -178,18 +174,18 @@ func encodeLoopbackPCM(dataPtr *byte, frames, srcCh, outCh, bps int, srCode uint
 			base := f * srcCh * 2
 			for c := 0; c < outCh; c++ {
 				off := base + c*2
-				u16 := binary.LittleEndian.Uint16(raw[off : off+2])
-				s16 := int16(u16)
+				s16 := int16(binary.LittleEndian.Uint16(raw[off : off+2]))
 				if s16 > 12 || s16 < -12 {
 					hasSignal = true
 				}
-				binary.LittleEndian.PutUint16(pkt[outPos:outPos+2], u16)
-				outPos += 2
+				samples[outPos] = s16
+				outPos++
 			}
 		}
 	}
 	if !hasSignal {
 		return nil // Skip digital silence to save Wi-Fi airtime
 	}
-	return pkt
+	// Compress 4:1 via stateless IMA-ADPCM (~384 kbps stereo instead of 1,536 kbps raw PCM!)
+	return EncodeIMAADPCMPacket(samples, frames, outCh, srCode)
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/png"
 	"runtime"
@@ -81,14 +82,14 @@ func ensureClipWorker() {
 			}
 			_, _, _ = procRegisterClassExW.Call(uintptr(unsafe.Pointer(&wc)))
 
-			// HWND_MESSAGE = (HWND)-3
-			const hwndMessage = ^uintptr(2)
+			// Normal hidden top-level window (NOT HWND_MESSAGE, which can get ERROR_ACCESS_DENIED
+			// on Windows 11 when csrss/Snipping Tool owns the clipboard!)
 			hwnd, _, _ := procCreateWindowExW.Call(
 				0,
 				uintptr(unsafe.Pointer(clsName)),
 				uintptr(unsafe.Pointer(clsName)),
 				0, 0, 0, 0, 0,
-				hwndMessage, 0, hInst, 0,
+				0, 0, hInst, 0,
 			)
 			close(ready)
 
@@ -215,14 +216,17 @@ const (
 	clipOK
 )
 
-func openClipboardWithRetry(hwnd uintptr) bool {
-	for i := 0; i < 8; i++ {
-		if r, _, _ := procOpenClipboard.Call(hwnd); r != 0 {
-			return true
+func openClipboardWithRetry(hwnd uintptr, attempts int) (bool, error) {
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		r, _, err := procOpenClipboard.Call(hwnd)
+		if r != 0 {
+			return true, nil
 		}
-		time.Sleep(20 * time.Millisecond)
+		lastErr = err
+		time.Sleep(15 * time.Millisecond)
 	}
-	return false
+	return false, lastErr
 }
 
 func ReadClipboard() (ClipboardItem, bool) {
@@ -231,7 +235,7 @@ func ReadClipboard() (ClipboardItem, bool) {
 }
 
 func readClipboardWithRetry() (ClipboardItem, clipReadStatus) {
-	if !openClipboardWithRetry(0) {
+	if ok, _ := openClipboardWithRetry(0, 10); !ok {
 		return ClipboardItem{}, clipBusy
 	}
 	defer procCloseClipboard.Call()
@@ -310,8 +314,13 @@ func WriteClipboardPNG(pngBytes []byte) error {
 }
 
 func writeClipboardTextWithHwnd(hwnd uintptr, text string) error {
-	if !openClipboardWithRetry(hwnd) {
-		return syscall.EBUSY
+	if ok, err := openClipboardWithRetry(hwnd, 6); !ok {
+		if hwnd == 0 {
+			return err
+		}
+		if ok2, err2 := openClipboardWithRetry(0, 10); !ok2 {
+			return fmt.Errorf("OpenClipboard(hwnd=0x%x): %v; OpenClipboard(0): %v", hwnd, err, err2)
+		}
 	}
 	defer procCloseClipboard.Call()
 	_, _, _ = procEmptyClipboard.Call()
@@ -346,8 +355,13 @@ func writeClipboardPNGWithHwnd(hwnd uintptr, pngBytes []byte) error {
 	if !ok {
 		return nil
 	}
-	if !openClipboardWithRetry(hwnd) {
-		return syscall.EBUSY
+	if ok, err := openClipboardWithRetry(hwnd, 6); !ok {
+		if hwnd == 0 {
+			return err
+		}
+		if ok2, err2 := openClipboardWithRetry(0, 10); !ok2 {
+			return fmt.Errorf("OpenClipboard(hwnd=0x%x): %v; OpenClipboard(0): %v", hwnd, err, err2)
+		}
 	}
 	defer procCloseClipboard.Call()
 	_, _, _ = procEmptyClipboard.Call()
