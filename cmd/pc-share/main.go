@@ -37,7 +37,7 @@ func main() {
 		os.Exit(0)
 	}
 	if mutexHandle != 0 {
-		defer syscall.CloseHandle(syscall.Handle(mutexHandle))
+		defer winapi.ReleaseSingleInstance(mutexHandle)
 	}
 
 	quitCh := make(chan struct{})
@@ -56,7 +56,7 @@ func main() {
 		OnApprovalRequest:   uiSrv.OnApprovalRequest,
 		OnApprovalCancelled: uiSrv.OnApprovalCancelled,
 		OnPeerConnected: func(deviceID, deviceName, remoteIP, fingerprint string) {
-			disc.RegisterPeer(deviceID, deviceName, remoteIP, config.DefaultServicePort, fingerprint, "Windows")
+			disc.RegisterPeer(deviceID, deviceName, remoteIP, config.DefaultServicePort, fingerprint, discovery.CurrentOSName())
 		},
 		OnClipboardRemote:  uiSrv.OnRemoteClipboard,
 		OnMediaFrame:       uiSrv.OnMediaFrame,

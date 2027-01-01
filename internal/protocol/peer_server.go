@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -1501,8 +1502,14 @@ func listLocalDirectory(path string, receiveFolder string) FSListResp {
 		drives := winapi.ListLogicalDrives()
 		entries := make([]FSEntry, 0, len(drives))
 		for _, root := range drives {
+			label := root
+			if runtime.GOOS == "windows" {
+				label = fmt.Sprintf("Local Disk (%s)", strings.TrimRight(root, `\`))
+			} else if root == "/" {
+				label = "Filesystem Root (/)"
+			}
 			entries = append(entries, FSEntry{
-				Name:  fmt.Sprintf("Local Disk (%s)", strings.TrimRight(root, `\`)),
+				Name:  label,
 				Path:  root,
 				IsDir: true,
 			})
@@ -1541,9 +1548,16 @@ func listLocalDirectory(path string, receiveFolder string) FSListResp {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	parent := filepath.Dir(strings.TrimRight(path, `\`))
-	if parent == path || len(path) <= 3 {
-		parent = ""
+	trimmed := strings.TrimRight(path, `/\`)
+	parent := filepath.Dir(trimmed)
+	if runtime.GOOS == "windows" {
+		if parent == path || len(path) <= 3 {
+			parent = ""
+		}
+	} else {
+		if path == "/" || trimmed == "" || parent == path {
+			parent = ""
+		}
 	}
 	return FSListResp{
 		Path:      path,

@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -72,15 +73,40 @@ type Config struct {
 	fingerprint string
 }
 
-// resolveDataDir stores AetherDesk config, TLS certificates, and UI profile cleanly in
-// %LOCALAPPDATA%\AetherDesk (falling back to Documents\AetherDesk\.data), NEVER cluttering
-// the folder where the user double-clicked AetherDesk.exe!
+// resolveDataDir stores AetherDesk config, TLS certificates, and UI profile in the OS-standard
+// user data directory (LocalAppData on Windows, XDG_DATA_HOME on Linux, Application Support on macOS),
+// NEVER cluttering the folder where the user launched AetherDesk!
 func resolveDataDir() string {
 	var targetDir string
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		dir := filepath.Join(localAppData, "AetherDesk")
-		if err := os.MkdirAll(dir, 0700); err == nil {
-			targetDir = dir
+	switch runtime.GOOS {
+	case "windows":
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			dir := filepath.Join(localAppData, "AetherDesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, "Library", "Application Support", "AetherDesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+	default: // linux & unix
+		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+			dir := filepath.Join(xdg, "aetherdesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+		if targetDir == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				dir := filepath.Join(home, ".local", "share", "aetherdesk")
+				if err := os.MkdirAll(dir, 0700); err == nil {
+					targetDir = dir
+				}
+			}
 		}
 	}
 	if targetDir == "" {
@@ -89,13 +115,6 @@ func resolveDataDir() string {
 			if err := os.MkdirAll(dir, 0700); err == nil {
 				targetDir = dir
 			}
-		}
-	}
-	if targetDir == "" {
-		if appData := os.Getenv("APPDATA"); appData != "" {
-			dir := filepath.Join(appData, "AetherDesk")
-			_ = os.MkdirAll(dir, 0700)
-			targetDir = dir
 		}
 	}
 	if targetDir == "" {
@@ -167,7 +186,14 @@ func LoadFromDir(dataDir string) (*Config, error) {
 
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
-		hostname = "Windows-PC"
+		switch runtime.GOOS {
+		case "linux":
+			hostname = "Linux-PC"
+		case "darwin":
+			hostname = "Mac"
+		default:
+			hostname = "Windows-PC"
+		}
 	}
 
 	cfg := &Config{
