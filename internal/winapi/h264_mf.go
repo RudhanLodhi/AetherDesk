@@ -317,13 +317,12 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		return
 	}
 
-	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency + tight VBV buffer (prevents IDR Wi-Fi spikes!)
+	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency (no tight VBV BufferSize cap,
+	// which forces slower multi-pass rate-control on Microsoft's H.264 MFT!)
 	if hasCodecAPI {
 		codecAPISetBool(codecAPI, codecAPILowLatency, true)
 		codecAPISetUI4(codecAPI, codecAPIRateControlMode, avEncRateControlCBR)
 		codecAPISetUI4(codecAPI, codecAPIMeanBitRate, e.Bitrate)
-		codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (e.Bitrate*5)/4)
-		codecAPISetUI4(codecAPI, codecAPIBufferSize, e.Bitrate/8) // Compact VBV keeps IDR frames lean over 2.4 GHz Wi-Fi
 		codecAPISetUI4(codecAPI, codecAPIGOPSize, uint32(e.FPS*4))
 		codecAPISetUI4(codecAPI, codecAPIBPictureCount, 0)
 		codecAPISetUI4(codecAPI, codecAPIQualityVsSpeed, 0) // Fastest encode speed
@@ -390,8 +389,6 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		case 2:
 			if hasCodecAPI && req.bitrate >= 400_000 {
 				codecAPISetUI4(codecAPI, codecAPIMeanBitRate, req.bitrate)
-				codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (req.bitrate*5)/4)
-				codecAPISetUI4(codecAPI, codecAPIBufferSize, req.bitrate/8)
 			}
 			req.respCh <- h264Resp{}
 		case 1:

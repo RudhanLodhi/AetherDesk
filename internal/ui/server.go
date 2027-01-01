@@ -77,7 +77,7 @@ type uiClient struct {
 func newUIClient(conn *websocket.Conn) *uiClient {
 	c := &uiClient{
 		conn:   conn,
-		binCh:  make(chan []byte, 12),
+		binCh:  make(chan []byte, 4), // Tight 4-frame cap keeps visual latency razor-sharp
 		jsonCh: make(chan []byte, 32),
 		doneCh: make(chan struct{}),
 	}
@@ -206,6 +206,9 @@ func (s *Server) Start() (string, error) {
 	mux.HandleFunc("/api/clipboard/apply", s.authMiddleware(s.handleClipboardApply))
 	mux.HandleFunc("/api/open-folder", s.authMiddleware(s.handleOpenFolder))
 	mux.HandleFunc("/api/pick-folder", s.authMiddleware(s.handlePickFolder))
+	mux.HandleFunc("/api/transfer/decision", s.authMiddleware(s.handleTransferDecision))
+	mux.HandleFunc("/api/shared-folders/add", s.authMiddleware(s.handleAddSharedFolder))
+	mux.HandleFunc("/api/shared-folders/remove", s.authMiddleware(s.handleRemoveSharedFolder))
 	mux.HandleFunc("/api/firewall", s.authMiddleware(s.handleFirewall))
 	mux.HandleFunc("/api/quit", s.authMiddleware(s.handleQuit))
 	mux.Handle("/", fileServer)
@@ -291,6 +294,65 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true, "path": dir})
 }
 
+func (s *Server) handleTransferDecision(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID    string `json:"id"`
+		Allow bool   `json:"allow"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ID == "" {
+		http.Error(w, "invalid transfer decision", http.StatusBadRequest)
+		return
+	}
+	if s.peerSrv != nil {
+		s.peerSrv.ResolveTransferOffer(body.ID, body.Allow)
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAddSharedFolder(w http.ResponseWriter, r *http.Request) {
+	dir, err := winapi.PickFolderDialog("Choose Folder to Expose to Remote PC — AetherDesk")
+	if err != nil {
+		writeJSON(w, map[string]any{"ok": false, "cancelled": err == winapi.ErrDialogCancelled, "error": err.Error()})
+		return
+	}
+	st := s.cfg.GetSettings()
+	exists := false
+	for _, existing := range st.SharedFolders {
+		if existing == dir {
+			exists = true
+			break
+		}
+	}
+	if !exists && dir != "" {
+		st.SharedFolders = append(st.SharedFolders, dir)
+	}
+	if st.FileAccessMode == "drop_only" {
+		st.FileAccessMode = "folders"
+	}
+	s.cfg.UpdateSettings(st)
+	writeJSON(w, map[string]any{"ok": true, "path": dir, "sharedFolders": st.SharedFolders, "fileAccessMode": st.FileAccessMode})
+}
+
+func (s *Server) handleRemoveSharedFolder(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	st := s.cfg.GetSettings()
+	next := make([]string, 0, len(st.SharedFolders))
+	for _, p := range st.SharedFolders {
+		if p != body.Path {
+			next = append(next, p)
+		}
+	}
+	st.SharedFolders = next
+	s.cfg.UpdateSettings(st)
+	writeJSON(w, map[string]any{"ok": true, "sharedFolders": st.SharedFolders})
+}
+
 func (s *Server) handleQuit(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 	if s.onQuit != nil {
@@ -351,6 +413,10 @@ func (s *Server) OnSessionsChanged() {
 
 func (s *Server) OnFileReceived(ev protocol.FileReceivedEvent) {
 	s.broadcastUI("file_received", ev)
+}
+
+func (s *Server) OnTransferOffer(req protocol.TransferOfferRequest) {
+	s.broadcastUI("transfer_offer", req)
 }
 
 func (s *Server) OnTransferProgress(ev transfer.ProgressEvent) {
