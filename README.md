@@ -66,8 +66,9 @@ AetherDesk splits its **Control Plane** (TLS 1.3 TCP for auth, keyboard/mouse in
 
 ## Building from Source
 
-Requires Windows 10/11 (x64) and Go 1.24+ (no CGO or C compiler needed):
+Requires Go 1.24+ (no CGO or C compiler needed):
 
+### Windows (x64)
 ```powershell
 git clone https://github.com/RudhanLodhi/AetherDesk.git
 cd AetherDesk
@@ -79,6 +80,18 @@ go test -v ./cmd/... ./internal/...
 $env:CGO_ENABLED = "0"
 go build -trimpath -ldflags="-s -w -H=windowsgui" -o AetherDesk.exe ./cmd/pc-share
 ```
+
+### Linux (x64 & ARM64 — Ubuntu, Fedora, Arch, SteamOS)
+```bash
+# Install optional runtime tools (60 FPS H.264 capture, input, clipboard, audio, folder picker)
+chmod +x ./install-linux-deps.sh && ./install-linux-deps.sh
+
+# Build standalone Linux binary (or cross-compile from Windows with .\build-linux.ps1)
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o AetherDesk-linux-amd64 ./cmd/pc-share
+chmod +x ./AetherDesk-linux-amd64 && ./AetherDesk-linux-amd64
+```
+
+> **Cross-OS Ready:** Linux and Windows machines share the exact same TLS 1.3 + Direct UDP Media Plane protocol (`Linux ↔ Windows` and `Linux ↔ Linux` work out of the box), and the platform layer is cleanly split with Go build tags so `macOS` (`*_darwin.go`) can drop in cleanly next.
 
 ---
 
