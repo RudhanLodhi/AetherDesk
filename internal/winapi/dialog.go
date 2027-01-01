@@ -1,7 +1,8 @@
+//go:build windows
+
 package winapi
 
 import (
-	"errors"
 	"fmt"
 	"runtime"
 	"syscall"
@@ -24,8 +25,6 @@ const (
 	fosPathMustExist   = 0x00000800
 	sigdnFileSysPath   = 0x80058000
 )
-
-var ErrDialogCancelled = errors.New("folder selection cancelled")
 
 // SetHighResTimer switches Windows system timer resolution from 15.6ms to 1ms
 // so 60 FPS (16.6ms) streaming frame pacing has zero OS timer-quantization jitter.

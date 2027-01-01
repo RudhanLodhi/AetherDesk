@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,7 @@ type PeerServerCallbacks struct {
 	OnClipboardRemote   func(msg ClipboardMsg)
 	OnMediaFrame        func(fromDevice string, packet []byte)
 	OnFileReceived      func(ev FileReceivedEvent)
+	OnTransferOffer     func(req TransferOfferRequest)
 	OnTransferProgress  func(ev transfer.ProgressEvent)
 	OnSessionsChanged   func()
 }
@@ -168,6 +170,7 @@ type PeerServer struct {
 	sessions       map[string]*peerSession
 	tokens         map[string]*peerSession
 	approvals      map[string]chan ApprovalDecision
+	transferOffers map[string]chan bool
 	failLimits     map[string]*failRecord
 	recentApproved map[string]time.Time // deviceID|fingerprint -> expiry (allows seamless auto-reconnect!)
 }
@@ -180,8 +183,61 @@ func NewPeerServer(cfg *config.Config, cb PeerServerCallbacks) *PeerServer {
 		sessions:       make(map[string]*peerSession),
 		tokens:         make(map[string]*peerSession),
 		approvals:      make(map[string]chan ApprovalDecision),
+		transferOffers: make(map[string]chan bool),
 		failLimits:     make(map[string]*failRecord),
 		recentApproved: make(map[string]time.Time),
+	}
+}
+
+func (s *PeerServer) ResolveTransferOffer(id string, allow bool) {
+	s.mu.Lock()
+	ch, ok := s.transferOffers[id]
+	if ok {
+		delete(s.transferOffers, id)
+	}
+	s.mu.Unlock()
+	if ok {
+		select {
+		case ch <- allow:
+		default:
+		}
+	}
+}
+
+func (s *PeerServer) awaitTransferOffer(ctx context.Context, ps *peerSession, transferID, fileName string, totalSize int64) bool {
+	if s.cb.OnTransferOffer == nil {
+		return true
+	}
+	offerID := randomHex(8)
+	ch := make(chan bool, 1)
+	s.mu.Lock()
+	s.transferOffers[offerID] = ch
+	s.mu.Unlock()
+
+	defer func() {
+		s.mu.Lock()
+		delete(s.transferOffers, offerID)
+		s.mu.Unlock()
+	}()
+
+	s.cb.OnTransferOffer(TransferOfferRequest{
+		ID:         offerID,
+		TransferID: transferID,
+		FileName:   fileName,
+		TotalSize:  totalSize,
+		FromDevice: ps.deviceName,
+		RemoteIP:   ps.remoteIP,
+	})
+
+	timer := time.NewTimer(60 * time.Second)
+	defer timer.Stop()
+	select {
+	case allow := <-ch:
+		return allow
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return false
 	}
 }
 
@@ -666,12 +722,13 @@ func (s *PeerServer) handleWS(w http.ResponseWriter, r *http.Request) {
 		MediaSessionID: ps.mediaSessionID,
 		Monitors:       winapi.ListMonitors(),
 		Capabilities: Capabilities{
-			CanControl:    settings.AllowRemoteControl,
-			CanClipboard:  settings.SyncClipboardText || settings.SyncClipboardImage,
-			CanFiles:      settings.AllowFileTransfer,
-			CanMic:        settings.AllowMicBridge,
-			CanCamera:     settings.AllowCameraBridge,
-			ReceiveFolder: settings.ReceiveFolder,
+			CanControl:     settings.AllowRemoteControl,
+			CanClipboard:   settings.SyncClipboardText || settings.SyncClipboardImage,
+			CanFiles:       settings.AllowFileTransfer,
+			FileAccessMode: settings.FileAccessMode,
+			CanMic:         settings.AllowMicBridge,
+			CanCamera:      settings.AllowCameraBridge,
+			ReceiveFolder:  settings.ReceiveFolder,
 		},
 	})
 
@@ -839,7 +896,7 @@ func (s *PeerServer) handleMessage(ps *peerSession, m Envelope) {
 		}
 		var req FSListReq
 		_ = json.Unmarshal(m.Payload, &req)
-		resp := listLocalDirectory(req.Path, settings.ReceiveFolder)
+		resp := listLocalDirectory(req.Path, settings)
 		_ = ps.sendJSON("fs_list_resp", m.ReqID, resp)
 
 	case "fs_mkdir_req":
@@ -851,6 +908,10 @@ func (s *PeerServer) handleMessage(ps *peerSession, m Envelope) {
 		_ = json.Unmarshal(m.Payload, &req)
 		if req.Path == "" {
 			_ = ps.sendJSON("fs_mkdir_resp", m.ReqID, FSMkdirResp{OK: false, Error: "Empty path"})
+			return
+		}
+		if !isPathAllowedForBrowse(req.Path, settings) {
+			_ = ps.sendJSON("fs_mkdir_resp", m.ReqID, FSMkdirResp{OK: false, Error: "Access denied by host file sharing policy"})
 			return
 		}
 		if err := os.MkdirAll(req.Path, 0755); err != nil {
@@ -1254,8 +1315,17 @@ func (s *PeerServer) handleUpload(w http.ResponseWriter, r *http.Request) {
 	if decoded, err := base64.StdEncoding.DecodeString(r.Header.Get("X-Dest-Dir-B64")); err == nil && len(decoded) > 0 {
 		destDir = string(decoded)
 	}
-	if destDir == "" {
+	if settings.FileAccessMode == "drop_only" {
 		destDir = settings.ReceiveFolder
+		if !s.awaitTransferOffer(r.Context(), ps, "", fileName, r.ContentLength) {
+			http.Error(w, "transfer declined by receiver", http.StatusForbidden)
+			return
+		}
+	} else if destDir == "" {
+		destDir = settings.ReceiveFolder
+	} else if !isPathAllowedForBrowse(destDir, settings) {
+		http.Error(w, "destination folder not allowed by host policy", http.StatusForbidden)
+		return
 	}
 
 	// Optional safe relative subfolder path (when user drops an entire folder!)
@@ -1312,13 +1382,18 @@ func (s *PeerServer) handleDownload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if !s.cfg.GetSettings().AllowFileTransfer {
+	settings := s.cfg.GetSettings()
+	if !settings.AllowFileTransfer {
 		http.Error(w, "file transfer disabled", http.StatusForbidden)
 		return
 	}
 	reqPath := r.URL.Query().Get("path")
 	if reqPath == "" {
 		http.Error(w, "missing path", http.StatusBadRequest)
+		return
+	}
+	if !isPathAllowedForBrowse(reqPath, settings) {
+		http.Error(w, "access denied by host file sharing policy", http.StatusForbidden)
 		return
 	}
 	info, err := os.Stat(reqPath)
@@ -1358,6 +1433,16 @@ func (s *PeerServer) handleTransferInit(w http.ResponseWriter, r *http.Request) 
 	var req transfer.InitRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid init request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if settings.FileAccessMode == "drop_only" {
+		req.DestDir = settings.ReceiveFolder
+		if !s.awaitTransferOffer(r.Context(), ps, req.TransferID, req.FileName, req.TotalSize) {
+			http.Error(w, "transfer declined by receiver", http.StatusForbidden)
+			return
+		}
+	} else if req.DestDir != "" && !isPathAllowedForBrowse(req.DestDir, settings) {
+		http.Error(w, "destination folder not allowed by host policy", http.StatusForbidden)
 		return
 	}
 	resp, err := s.xferMgr.InitReceive(req, settings.ReceiveFolder, ps.deviceName)
@@ -1494,15 +1579,135 @@ func uniqueFilePath(p string) string {
 	return fmt.Sprintf("%s_%d%s", base, time.Now().Unix(), ext)
 }
 
-func listLocalDirectory(path string, receiveFolder string) FSListResp {
-	shortcuts := buildShortcuts(receiveFolder)
+func isPathWithinRoot(target, root string) bool {
+	if target == "" || root == "" {
+		return false
+	}
+	absTarget, err1 := filepath.Abs(filepath.Clean(target))
+	absRoot, err2 := filepath.Abs(filepath.Clean(root))
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		absTarget = strings.ToLower(absTarget)
+		absRoot = strings.ToLower(absRoot)
+	}
+	if absTarget == absRoot {
+		return true
+	}
+	sep := string(os.PathSeparator)
+	if !strings.HasSuffix(absRoot, sep) {
+		absRoot += sep
+	}
+	return strings.HasPrefix(absTarget, absRoot)
+}
+
+func isPathAllowedForBrowse(path string, settings config.Settings) bool {
+	switch settings.FileAccessMode {
+	case "full":
+		return true
+	case "folders":
+		for _, root := range settings.SharedFolders {
+			if isPathWithinRoot(path, root) {
+				return true
+			}
+		}
+		return false
+	default: // "drop_only"
+		return false
+	}
+}
+
+func listLocalDirectory(path string, settings config.Settings) FSListResp {
+	if settings.FileAccessMode == "drop_only" {
+		return FSListResp{
+			Error: "Remote file browsing is restricted (Drop & Accept Only). Drag & drop files on the left to send — the receiver will be prompted to accept.",
+		}
+	}
+
+	if settings.FileAccessMode == "folders" {
+		shortcuts := make([]FSShortcut, 0, len(settings.SharedFolders))
+		for _, sf := range settings.SharedFolders {
+			name := filepath.Base(strings.TrimRight(sf, `/\`))
+			if name == "" || name == "." {
+				name = sf
+			}
+			shortcuts = append(shortcuts, FSShortcut{Name: name, Path: sf})
+		}
+		if path == "" {
+			entries := make([]FSEntry, 0, len(settings.SharedFolders))
+			for _, sf := range settings.SharedFolders {
+				info, err := os.Stat(sf)
+				if err != nil {
+					continue
+				}
+				name := filepath.Base(strings.TrimRight(sf, `/\`))
+				if name == "" || name == "." {
+					name = sf
+				}
+				entries = append(entries, FSEntry{
+					Name:    name,
+					Path:    sf,
+					IsDir:   true,
+					ModTime: info.ModTime().UnixMilli(),
+				})
+			}
+			if len(entries) == 0 {
+				return FSListResp{
+					Error: "No shared folders selected on the remote PC yet. Add folders in Sync & Security -> File Access Policy.",
+				}
+			}
+			return FSListResp{Path: "", Parent: "", Entries: entries, Shortcuts: shortcuts}
+		}
+		if !isPathAllowedForBrowse(path, settings) {
+			return FSListResp{Error: "Access denied: folder is outside the remote PC's Shared Folders list.", Shortcuts: shortcuts}
+		}
+		dirEntries, err := os.ReadDir(path)
+		if err != nil {
+			return FSListResp{Path: path, Shortcuts: shortcuts, Error: err.Error()}
+		}
+		entries := make([]FSEntry, 0, len(dirEntries))
+		for _, de := range dirEntries {
+			info, err := de.Info()
+			if err != nil {
+				continue
+			}
+			entries = append(entries, FSEntry{
+				Name:    de.Name(),
+				Path:    filepath.Join(path, de.Name()),
+				IsDir:   de.IsDir(),
+				Size:    info.Size(),
+				ModTime: info.ModTime().UnixMilli(),
+			})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].IsDir != entries[j].IsDir {
+				return entries[i].IsDir
+			}
+			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		})
+		parent := filepath.Dir(strings.TrimRight(path, `/\`))
+		if !isPathAllowedForBrowse(parent, settings) || parent == path {
+			parent = ""
+		}
+		return FSListResp{Path: path, Parent: parent, Entries: entries, Shortcuts: shortcuts}
+	}
+
+	// Full System / Drive Access Mode (explicit opt-in)
+	shortcuts := buildShortcuts(settings.ReceiveFolder)
 
 	if path == "" {
 		drives := winapi.ListLogicalDrives()
 		entries := make([]FSEntry, 0, len(drives))
 		for _, root := range drives {
+			label := root
+			if runtime.GOOS == "windows" {
+				label = fmt.Sprintf("Local Disk (%s)", strings.TrimRight(root, `\`))
+			} else if root == "/" {
+				label = "Filesystem Root (/)"
+			}
 			entries = append(entries, FSEntry{
-				Name:  fmt.Sprintf("Local Disk (%s)", strings.TrimRight(root, `\`)),
+				Name:  label,
 				Path:  root,
 				IsDir: true,
 			})
@@ -1541,9 +1746,16 @@ func listLocalDirectory(path string, receiveFolder string) FSListResp {
 		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
 	})
 
-	parent := filepath.Dir(strings.TrimRight(path, `\`))
-	if parent == path || len(path) <= 3 {
-		parent = ""
+	trimmed := strings.TrimRight(path, `/\`)
+	parent := filepath.Dir(trimmed)
+	if runtime.GOOS == "windows" {
+		if parent == path || len(path) <= 3 {
+			parent = ""
+		}
+	} else {
+		if path == "/" || trimmed == "" || parent == path {
+			parent = ""
+		}
 	}
 	return FSListResp{
 		Path:      path,

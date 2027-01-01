@@ -279,6 +279,7 @@
             </div>
 
             <div class="toolbar-group">
+              <button class="btn btn-sm btn-primary" id="btnToggleStream" title="Start or stop desktop video streaming (off = 0 KB/s video latency)" disabled>Start Stream</button>
               <button class="btn btn-sm btn-secondary active-toggle" id="btnControlMode" disabled>Control: ON</button>
               <button class="btn btn-sm btn-ghost" id="btnRemoteAudio" title="Stream &amp; hear audio playing on the remote PC" disabled>Audio: OFF</button>
               <button class="btn btn-sm btn-ghost" id="btnFpsMouse" title="FPS Mode: Fullscreen + Raw Mouse + Full Keyboard Sync (Exit: Esc + ~)" disabled>FPS Mode</button>
@@ -644,9 +645,32 @@
                 <div class="setting-row">
                   <div>
                     <div class="setting-title">File Drag-and-Drop & Remote Explorer</div>
-                    <div class="setting-sub">Allow sending files/folders and browsing drives</div>
+                    <div class="setting-sub">Allow receiving files or exposing selected folders</div>
                   </div>
                   <label class="switch"><input type="checkbox" id="chkAllowFiles" /><span class="slider"></span></label>
+                </div>
+
+                <div class="setting-row" style="flex-direction:column;align-items:stretch;gap:8px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+                    <div>
+                      <div class="setting-title">Remote File Access Policy</div>
+                      <div class="setting-sub">Control what the connected PC is allowed to see</div>
+                    </div>
+                    <select id="selFileAccessMode" style="max-width:215px">
+                      <option value="drop_only">Drop &amp; Accept Only (Safest)</option>
+                      <option value="folders">Specific Shared Folders</option>
+                      <option value="full">Full Drives / Entire PC</option>
+                    </select>
+                  </div>
+                  <div id="sharedFoldersBox" class="hidden" style="margin-top:4px;padding:10px;border-radius:9px;background:var(--bg-inset);border:1px solid var(--border)">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                      <span class="section-label" style="margin:0">Exposed Folders</span>
+                      <button class="btn btn-secondary btn-xs" id="btnAddSharedFolder">+ Add Folder…</button>
+                    </div>
+                    <div id="sharedFoldersList" class="mini-list">
+                      <div class="empty-mini">No folders shared yet. Click + Add Folder… to expose one.</div>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="setting-row">
@@ -765,6 +789,19 @@
         <button class="btn btn-danger-ghost" id="btnApproveDeny">Deny</button>
         <button class="btn btn-secondary" id="btnApproveOnce">Allow Once</button>
         <button class="btn btn-primary" id="btnApproveTrust">Trust & Allow</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Incoming File Offer Modal (Drop & Accept Only mode) -->
+  <div class="modal-backdrop hidden" id="transferOfferModal">
+    <div class="modal">
+      <div class="eyebrow" style="color:var(--accent)">INCOMING FILE TRANSFER</div>
+      <h3 id="offerTitle">Incoming File</h3>
+      <p class="muted mono" id="offerMeta" style="margin-bottom:14px"></p>
+      <div class="modal-actions">
+        <button class="btn btn-danger-ghost" id="btnOfferDecline">Decline</button>
+        <button class="btn btn-primary" id="btnOfferAccept">Accept &amp; Save</button>
       </div>
     </div>
   </div>

@@ -1,3 +1,5 @@
+//go:build windows
+
 package winapi
 
 import (
@@ -315,13 +317,12 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		return
 	}
 
-	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency + tight VBV buffer (prevents IDR Wi-Fi spikes!)
+	// Step 3: Tune ICodecAPI for zero-B-frame real-time low latency (no tight VBV BufferSize cap,
+	// which forces slower multi-pass rate-control on Microsoft's H.264 MFT!)
 	if hasCodecAPI {
 		codecAPISetBool(codecAPI, codecAPILowLatency, true)
 		codecAPISetUI4(codecAPI, codecAPIRateControlMode, avEncRateControlCBR)
 		codecAPISetUI4(codecAPI, codecAPIMeanBitRate, e.Bitrate)
-		codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (e.Bitrate*5)/4)
-		codecAPISetUI4(codecAPI, codecAPIBufferSize, e.Bitrate/8) // Compact VBV keeps IDR frames lean over 2.4 GHz Wi-Fi
 		codecAPISetUI4(codecAPI, codecAPIGOPSize, uint32(e.FPS*4))
 		codecAPISetUI4(codecAPI, codecAPIBPictureCount, 0)
 		codecAPISetUI4(codecAPI, codecAPIQualityVsSpeed, 0) // Fastest encode speed
@@ -388,8 +389,6 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 		case 2:
 			if hasCodecAPI && req.bitrate >= 400_000 {
 				codecAPISetUI4(codecAPI, codecAPIMeanBitRate, req.bitrate)
-				codecAPISetUI4(codecAPI, codecAPIMaxBitRate, (req.bitrate*5)/4)
-				codecAPISetUI4(codecAPI, codecAPIBufferSize, req.bitrate/8)
 			}
 			req.respCh <- h264Resp{}
 		case 1:
@@ -478,31 +477,6 @@ func (e *H264Encoder) comWorker(initErrCh chan<- error) {
 	}
 }
 
-// annexBHasIDR scans Annex B start codes (00 00 01 or 00 00 00 01) for NAL type 5 (IDR) or 7 (SPS).
-func annexBHasIDR(b []byte) bool {
-	n := len(b)
-	for i := 0; i < n-4; i++ {
-		if b[i] == 0 && b[i+1] == 0 {
-			var nalPos int
-			if b[i+2] == 1 {
-				nalPos = i + 3
-			} else if b[i+2] == 0 && b[i+3] == 1 {
-				nalPos = i + 4
-			} else {
-				continue
-			}
-			if nalPos < n {
-				nalType := b[nalPos] & 0x1F
-				if nalType == 5 || nalType == 7 {
-					return true
-				}
-			}
-			i = nalPos
-		}
-	}
-	return false
-}
-
 // SetBitrate dynamically adjusts H.264 CBR target bitrate (bits/sec) on the fly without restarting the encoder!
 func (e *H264Encoder) SetBitrate(bitrate uint32) {
 	if e == nil || e.closed {
@@ -563,138 +537,4 @@ func (e *H264Encoder) EncodePacket(src []byte, srcW, srcH, srcStride int, isRGBA
 	binary.BigEndian.PutUint64(pkt[6:14], uint64(tsMs))
 	copy(pkt[14:], resp.data)
 	return pkt, resp.isIDR, nil
-}
-
-// rgbToNV12Parallel converts RGBA or BGRA into BT.601 NV12 (Y plane + interleaved UV plane) across N cores.
-func rgbToNV12Parallel(src []byte, srcW, srcH, srcStride int, isRGBA bool, dst []byte, dstW, dstH, workers int) {
-	yPlane := dst[:dstW*dstH]
-	uvPlane := dst[dstW*dstH:]
-
-	rOff, gOff, bOff := 2, 1, 0
-	if isRGBA {
-		rOff, gOff, bOff = 0, 1, 2
-	}
-
-	sameSize := srcW == dstW && srcH == dstH
-	stepX := (srcW << 16) / dstW
-	stepY := (srcH << 16) / dstH
-
-	// Partition by pairs of rows so UV plane writes are completely race-free
-	rowPairs := dstH / 2
-	if workers > rowPairs {
-		workers = rowPairs
-	}
-	if workers < 1 {
-		workers = 1
-	}
-
-	var wg sync.WaitGroup
-	chunk := (rowPairs + workers - 1) / workers
-	for wIdx := 0; wIdx < workers; wIdx++ {
-		pStart := wIdx * chunk
-		if pStart >= rowPairs {
-			break
-		}
-		pEnd := pStart + chunk
-		if pEnd > rowPairs {
-			pEnd = rowPairs
-		}
-		wg.Add(1)
-		go func(ps, pe int) {
-			defer wg.Done()
-			if sameSize {
-				for p := ps; p < pe; p++ {
-					y0 := p * 2
-					y1 := y0 + 1
-					sRow0 := y0 * srcStride
-					sRow1 := y1 * srcStride
-					dY0 := y0 * dstW
-					dY1 := y1 * dstW
-					dUV := p * dstW
-
-					for x := 0; x < dstW; x += 2 {
-						i00 := sRow0 + x*4
-						r0 := int32(src[i00+rOff])
-						g0 := int32(src[i00+gOff])
-						b0 := int32(src[i00+bOff])
-						yPlane[dY0+x] = uint8(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
-
-						i01 := i00 + 4
-						r1 := int32(src[i01+rOff])
-						g1 := int32(src[i01+gOff])
-						b1 := int32(src[i01+bOff])
-						yPlane[dY0+x+1] = uint8(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
-
-						i10 := sRow1 + x*4
-						r2 := int32(src[i10+rOff])
-						g2 := int32(src[i10+gOff])
-						b2 := int32(src[i10+bOff])
-						yPlane[dY1+x] = uint8(((66*r2 + 129*g2 + 25*b2 + 128) >> 8) + 16)
-
-						i11 := i10 + 4
-						r3 := int32(src[i11+rOff])
-						g3 := int32(src[i11+gOff])
-						b3 := int32(src[i11+bOff])
-						yPlane[dY1+x+1] = uint8(((66*r3 + 129*g3 + 25*b3 + 128) >> 8) + 16)
-
-						// 2x2 average chroma for crisp, artifact-free text & edges
-						ra := (r0 + r1 + r2 + r3 + 2) >> 2
-						ga := (g0 + g1 + g2 + g3 + 2) >> 2
-						ba := (b0 + b1 + b2 + b3 + 2) >> 2
-						uvPlane[dUV+x] = uint8(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
-						uvPlane[dUV+x+1] = uint8(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
-					}
-				}
-			} else {
-				for p := ps; p < pe; p++ {
-					y0 := p * 2
-					y1 := y0 + 1
-					sRow0 := ((y0 * stepY) >> 16) * srcStride
-					sRow1 := ((y1 * stepY) >> 16) * srcStride
-					dY0 := y0 * dstW
-					dY1 := y1 * dstW
-					dUV := p * dstW
-
-					fx := 0
-					for x := 0; x < dstW; x += 2 {
-						sx0 := (fx >> 16) * 4
-						fx += stepX
-						sx1 := (fx >> 16) * 4
-						fx += stepX
-
-						i00 := sRow0 + sx0
-						r0 := int32(src[i00+rOff])
-						g0 := int32(src[i00+gOff])
-						b0 := int32(src[i00+bOff])
-						yPlane[dY0+x] = uint8(((66*r0 + 129*g0 + 25*b0 + 128) >> 8) + 16)
-
-						i01 := sRow0 + sx1
-						r1 := int32(src[i01+rOff])
-						g1 := int32(src[i01+gOff])
-						b1 := int32(src[i01+bOff])
-						yPlane[dY0+x+1] = uint8(((66*r1 + 129*g1 + 25*b1 + 128) >> 8) + 16)
-
-						i10 := sRow1 + sx0
-						r2 := int32(src[i10+rOff])
-						g2 := int32(src[i10+gOff])
-						b2 := int32(src[i10+bOff])
-						yPlane[dY1+x] = uint8(((66*r2 + 129*g2 + 25*b2 + 128) >> 8) + 16)
-
-						i11 := sRow1 + sx1
-						r3 := int32(src[i11+rOff])
-						g3 := int32(src[i11+gOff])
-						b3 := int32(src[i11+bOff])
-						yPlane[dY1+x+1] = uint8(((66*r3 + 129*g3 + 25*b3 + 128) >> 8) + 16)
-
-						ra := (r0 + r1 + r2 + r3 + 2) >> 2
-						ga := (g0 + g1 + g2 + g3 + 2) >> 2
-						ba := (b0 + b1 + b2 + b3 + 2) >> 2
-						uvPlane[dUV+x] = uint8(((-38*ra - 74*ga + 112*ba + 128) >> 8) + 128)
-						uvPlane[dUV+x+1] = uint8(((112*ra - 94*ga - 18*ba + 128) >> 8) + 128)
-					}
-				}
-			}
-		}(pStart, pEnd)
-	}
-	wg.Wait()
 }

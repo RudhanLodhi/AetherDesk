@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ import (
 
 const (
 	AppName              = "AetherDesk"
-	AppVersion           = "2.0.0"
+	AppVersion           = "2.1.0"
 	DefaultDiscoveryPort = 47890
 	DefaultServicePort   = 47891
 )
@@ -44,8 +45,10 @@ type Settings struct {
 	SyncClipboard      bool   `json:"syncClipboard"`
 	SyncClipboardText  bool   `json:"syncClipboardText"`
 	SyncClipboardImage bool   `json:"syncClipboardImage"`
-	AllowFileTransfer  bool   `json:"allowFileTransfer"`
-	AllowMicBridge     bool   `json:"allowMicBridge"`
+	AllowFileTransfer  bool     `json:"allowFileTransfer"`
+	FileAccessMode     string   `json:"fileAccessMode"` // "drop_only", "folders", "full"
+	SharedFolders      []string `json:"sharedFolders"`
+	AllowMicBridge     bool     `json:"allowMicBridge"`
 	AllowCameraBridge  bool   `json:"allowCameraBridge"`
 	UseDirectUDP       bool   `json:"useDirectUdp"`
 	PreferH264         bool   `json:"preferH264"`
@@ -72,15 +75,40 @@ type Config struct {
 	fingerprint string
 }
 
-// resolveDataDir stores AetherDesk config, TLS certificates, and UI profile cleanly in
-// %LOCALAPPDATA%\AetherDesk (falling back to Documents\AetherDesk\.data), NEVER cluttering
-// the folder where the user double-clicked AetherDesk.exe!
+// resolveDataDir stores AetherDesk config, TLS certificates, and UI profile in the OS-standard
+// user data directory (LocalAppData on Windows, XDG_DATA_HOME on Linux, Application Support on macOS),
+// NEVER cluttering the folder where the user launched AetherDesk!
 func resolveDataDir() string {
 	var targetDir string
-	if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
-		dir := filepath.Join(localAppData, "AetherDesk")
-		if err := os.MkdirAll(dir, 0700); err == nil {
-			targetDir = dir
+	switch runtime.GOOS {
+	case "windows":
+		if localAppData := os.Getenv("LOCALAPPDATA"); localAppData != "" {
+			dir := filepath.Join(localAppData, "AetherDesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+	case "darwin":
+		if home, err := os.UserHomeDir(); err == nil {
+			dir := filepath.Join(home, "Library", "Application Support", "AetherDesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+	default: // linux & unix
+		if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+			dir := filepath.Join(xdg, "aetherdesk")
+			if err := os.MkdirAll(dir, 0700); err == nil {
+				targetDir = dir
+			}
+		}
+		if targetDir == "" {
+			if home, err := os.UserHomeDir(); err == nil {
+				dir := filepath.Join(home, ".local", "share", "aetherdesk")
+				if err := os.MkdirAll(dir, 0700); err == nil {
+					targetDir = dir
+				}
+			}
 		}
 	}
 	if targetDir == "" {
@@ -89,13 +117,6 @@ func resolveDataDir() string {
 			if err := os.MkdirAll(dir, 0700); err == nil {
 				targetDir = dir
 			}
-		}
-	}
-	if targetDir == "" {
-		if appData := os.Getenv("APPDATA"); appData != "" {
-			dir := filepath.Join(appData, "AetherDesk")
-			_ = os.MkdirAll(dir, 0700)
-			targetDir = dir
 		}
 	}
 	if targetDir == "" {
@@ -167,7 +188,14 @@ func LoadFromDir(dataDir string) (*Config, error) {
 
 	hostname, err := os.Hostname()
 	if err != nil || hostname == "" {
-		hostname = "Windows-PC"
+		switch runtime.GOOS {
+		case "linux":
+			hostname = "Linux-PC"
+		case "darwin":
+			hostname = "Mac"
+		default:
+			hostname = "Windows-PC"
+		}
 	}
 
 	cfg := &Config{
@@ -184,6 +212,8 @@ func LoadFromDir(dataDir string) (*Config, error) {
 			SyncClipboardText:  true,
 			SyncClipboardImage: true,
 			AllowFileTransfer:  true,
+			FileAccessMode:     "drop_only",
+			SharedFolders:      []string{},
 			AllowMicBridge:     true,
 			AllowCameraBridge:  true,
 			UseDirectUDP:       true,
@@ -225,8 +255,20 @@ func LoadFromDir(dataDir string) (*Config, error) {
 				if _, ok := sm["preferH264"]; !ok {
 					cfg.Settings.PreferH264 = true
 				}
+				if _, ok := sm["fileAccessMode"]; !ok {
+					cfg.Settings.FileAccessMode = "drop_only"
+				}
 			}
 		}
+	}
+
+	switch cfg.Settings.FileAccessMode {
+	case "drop_only", "folders", "full":
+	default:
+		cfg.Settings.FileAccessMode = "drop_only"
+	}
+	if cfg.Settings.SharedFolders == nil {
+		cfg.Settings.SharedFolders = []string{}
 	}
 
 	if cfg.DeviceID == "" {

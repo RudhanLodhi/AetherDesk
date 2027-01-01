@@ -6,6 +6,7 @@ monitor_*.log
 
 # Compiled binaries
 *.exe
+AetherDesk-linux-*
 !assets/*.ico
 
 # OS & Editor files

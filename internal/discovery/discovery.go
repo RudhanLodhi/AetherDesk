@@ -8,12 +8,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"pc-share/internal/config"
@@ -132,6 +131,17 @@ func (s *Service) Peers() []Peer {
 	return out
 }
 
+func CurrentOSName() string {
+	switch runtime.GOOS {
+	case "linux":
+		return "Linux"
+	case "darwin":
+		return "macOS"
+	default:
+		return "Windows"
+	}
+}
+
 func (s *Service) makeBeaconBytes() ([]byte, error) {
 	return json.Marshal(Beacon{
 		Magic:       beaconMagic,
@@ -139,19 +149,13 @@ func (s *Service) makeBeaconBytes() ([]byte, error) {
 		DeviceName:  s.cfg.GetDeviceName(),
 		Port:        s.cfg.ServicePort,
 		Fingerprint: s.cfg.Fingerprint(),
-		OS:          "Windows",
+		OS:          CurrentOSName(),
 	})
 }
 
 func (s *Service) listenLoop() {
 	lc := net.ListenConfig{
-		Control: func(network, address string, c syscall.RawConn) error {
-			var sockErr error
-			_ = c.Control(func(fd uintptr) {
-				sockErr = syscall.SetsockoptInt(syscall.Handle(fd), syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1)
-			})
-			return sockErr
-		},
+		Control: setReuseAddrControl,
 	}
 
 	pc, err := lc.ListenPacket(context.Background(), "udp4", fmt.Sprintf("0.0.0.0:%d", s.cfg.DiscoveryPort))
@@ -324,28 +328,6 @@ func (s *Service) probeKnownAndARP() {
 }
 
 var ipv4Re = regexp.MustCompile(`\b(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})\b`)
-
-func readARPNeighborIPs() []string {
-	cmd := exec.Command("arp", "-a")
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	out, err := cmd.Output()
-	if err != nil {
-		return nil
-	}
-	seen := map[string]bool{}
-	var ips []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if !strings.Contains(strings.ToLower(line), "dynamic") {
-			continue
-		}
-		m := ipv4Re.FindStringSubmatch(line)
-		if len(m) > 1 && !seen[m[1]] {
-			seen[m[1]] = true
-			ips = append(ips, m[1])
-		}
-	}
-	return ips
-}
 
 // ScanSubnetNow is called ONLY when the user explicitly clicks "Scan LAN".
 // First checks trusted IPs & ARP neighbors (zero-flood), then gently paces remaining IPs if needed.
