@@ -1,10 +1,10 @@
+//go:build windows
+
 package winapi
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"image"
 	"image/png"
@@ -42,14 +42,7 @@ const (
 	maxClipboardImageBytes = 6 * 1024 * 1024
 )
 
-type ClipboardItem struct {
-	Kind string // "text" or "image"
-	Text string
-	PNG  []byte
-	Hash string
-}
-
-// Dedicated clipboard owner thread + hidden HWND_MESSAGE window.
+// Dedicated clipboard owner thread + hidden window.
 // Win32 REQUIRES a valid non-NULL HWND passed to OpenClipboard(hwnd) before EmptyClipboard + SetClipboardData;
 // passing NULL causes SetClipboardData to fail on Windows!
 type clipWriteJob struct {
@@ -113,14 +106,6 @@ type ClipboardMonitor struct {
 	lastAppliedHash string
 	stopCh          chan struct{}
 	onChange        func(item ClipboardItem)
-}
-
-func ComputeClipboardHash(kind string, data []byte) string {
-	h := sha256.New()
-	h.Write([]byte(kind))
-	h.Write([]byte("|"))
-	h.Write(data)
-	return hex.EncodeToString(h.Sum(nil))
 }
 
 func NewClipboardMonitor(onChange func(item ClipboardItem)) *ClipboardMonitor {

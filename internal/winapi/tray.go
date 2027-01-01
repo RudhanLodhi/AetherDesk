@@ -1,15 +1,14 @@
+//go:build windows
+
 package winapi
 
 import (
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
-	"time"
 	"unsafe"
 )
 
@@ -127,15 +126,6 @@ type notifyIconDataW struct {
 	HBalloonIcon     uintptr
 }
 
-type TrayCallbacks struct {
-	OnOpenUI        func()
-	OnCopyPIN       func()
-	OnOpenReceived  func()
-	OnToggleControl func()
-	OnDisconnectAll func()
-	OnQuit          func()
-}
-
 type Tray struct {
 	hwnd  uintptr
 	hIcon uintptr
@@ -160,32 +150,10 @@ func AcquireSingleInstance(name string) (uintptr, bool) {
 	return h, true
 }
 
-// WriteWakeFile persists the localhost wake URL so a second launch wakes our UI window cleanly.
-func WriteWakeFile(dataDir, wakeURL string) {
-	_ = os.WriteFile(filepath.Join(dataDir, ".wake"), []byte(wakeURL), 0600)
-}
-
-func RemoveWakeFile(dataDir string) {
-	_ = os.Remove(filepath.Join(dataDir, ".wake"))
-}
-
-// WakeRunningInstance notifies an already-running AetherDesk instance to open its window.
-func WakeRunningInstance(dataDir string) bool {
-	b, err := os.ReadFile(filepath.Join(dataDir, ".wake"))
-	if err != nil {
-		return false
+func ReleaseSingleInstance(handle uintptr) {
+	if handle != 0 {
+		_ = syscall.CloseHandle(syscall.Handle(handle))
 	}
-	u := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(u, "http://127.0.0.1:") {
-		return false
-	}
-	cli := &http.Client{Timeout: 2 * time.Second}
-	resp, err := cli.Post(u, "text/plain", nil)
-	if err != nil {
-		return false
-	}
-	_ = resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
 }
 
 func createCustomTrayIcon() uintptr {

@@ -1,3 +1,5 @@
+//go:build windows
+
 package winapi
 
 import (
@@ -6,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"image"
-	"image/jpeg"
 	"runtime"
 	"sync"
 	"syscall"
@@ -40,8 +41,6 @@ var (
 	procBitBlt             = gdi32.NewProc("BitBlt")
 )
 
-var ErrDesktopUnavailable = errors.New("desktop capture unavailable (screen may be locked or showing a UAC prompt)")
-
 const (
 	smXVirtualScreen  = 76
 	smYVirtualScreen  = 77
@@ -56,8 +55,6 @@ const (
 	diNormal      = 0x0003
 
 	monitorInfoPrimary = 0x00000001
-
-	TileSize = 128
 )
 
 type rect struct {
@@ -109,16 +106,6 @@ type iconInfo struct {
 	_pad     uint32
 	HbmMask  uintptr
 	HbmColor uintptr
-}
-
-type Monitor struct {
-	Index     int    `json:"index"`
-	Name      string `json:"name"`
-	X         int    `json:"x"`
-	Y         int    `json:"y"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	IsPrimary bool   `json:"isPrimary"`
 }
 
 func EnableDPIAwareness() {
@@ -226,15 +213,6 @@ func ListMonitorsUncached() []Monitor {
 	monitorCacheMu.Unlock()
 
 	return mons
-}
-
-type tileRect struct {
-	x, y, w, h int
-}
-
-type encodedTile struct {
-	x, y, w, h int
-	data       []byte
 }
 
 // ScreenCapturer uses GPU-accelerated DXGI Desktop Duplication (primary, ~5-15ms)
@@ -439,108 +417,6 @@ func drawCursorOnDC(memDC uintptr, monX, monY int) {
 		}
 	}
 	_, _, _ = procDrawIconEx.Call(memDC, uintptr(x), uintptr(y), ci.HCursor, 0, 0, 0, 0, diNormal)
-}
-
-// encodeRegionDirectYCbCr converts RGBA or BGRA directly to YCbCr 4:2:0 (optionally scaled) in one fast pass.
-func encodeRegionDirectYCbCr(cur []byte, fullStride int, isRGBA bool, r tileRect, scalePct int, quality int) ([]byte, int, int, int, int) {
-	dstX := (r.x * scalePct) / 100
-	dstY := (r.y * scalePct) / 100
-	dstW := (r.w * scalePct) / 100
-	dstH := (r.h * scalePct) / 100
-	if dstW < 2 {
-		dstW = 2
-	}
-	if dstH < 2 {
-		dstH = 2
-	}
-
-	rOff, gOff, bOff := 2, 1, 0
-	if isRGBA {
-		rOff, gOff, bOff = 0, 1, 2
-	}
-
-	ycc := image.NewYCbCr(image.Rect(0, 0, dstW, dstH), image.YCbCrSubsampleRatio420)
-	yPix := ycc.Y
-	cbPix := ycc.Cb
-	crPix := ycc.Cr
-	yStride := ycc.YStride
-	cStride := ycc.CStride
-
-	if scalePct == 100 {
-		for row := 0; row < dstH; row++ {
-			srcRow := (r.y+row)*fullStride + r.x*4
-			yOff := row * yStride
-			sampleChroma := (row & 1) == 0
-			cOff := (row >> 1) * cStride
-			for col := 0; col < dstW; col++ {
-				si := srcRow + col*4
-				rv := int32(cur[si+rOff])
-				g := int32(cur[si+gOff])
-				b := int32(cur[si+bOff])
-				yPix[yOff+col] = uint8((19595*rv + 38470*g + 7471*b + 1<<15) >> 16)
-				if sampleChroma && (col&1) == 0 {
-					ci := cOff + (col >> 1)
-					cb := (-11056*rv - 21712*g + 32768*b + 257<<15) >> 16
-					cr := (32768*rv - 27440*g - 5328*b + 257<<15) >> 16
-					if cb < 0 {
-						cb = 0
-					} else if cb > 255 {
-						cb = 255
-					}
-					if cr < 0 {
-						cr = 0
-					} else if cr > 255 {
-						cr = 255
-					}
-					cbPix[ci] = uint8(cb)
-					crPix[ci] = uint8(cr)
-				}
-			}
-		}
-	} else {
-		stepX := (r.w << 16) / dstW
-		stepY := (r.h << 16) / dstH
-		for row := 0; row < dstH; row++ {
-			sy := r.y + ((row * stepY) >> 16)
-			srcRow := sy * fullStride
-			yOff := row * yStride
-			sampleChroma := (row & 1) == 0
-			cOff := (row >> 1) * cStride
-			fx := r.x << 16
-			for col := 0; col < dstW; col++ {
-				si := srcRow + (fx>>16)*4
-				fx += stepX
-				rv := int32(cur[si+rOff])
-				g := int32(cur[si+gOff])
-				b := int32(cur[si+bOff])
-				yPix[yOff+col] = uint8((19595*rv + 38470*g + 7471*b + 1<<15) >> 16)
-				if sampleChroma && (col&1) == 0 {
-					ci := cOff + (col >> 1)
-					cb := (-11056*rv - 21712*g + 32768*b + 257<<15) >> 16
-					cr := (32768*rv - 27440*g - 5328*b + 257<<15) >> 16
-					if cb < 0 {
-						cb = 0
-					} else if cb > 255 {
-						cb = 255
-					}
-					if cr < 0 {
-						cr = 0
-					} else if cr > 255 {
-						cr = 255
-					}
-					cbPix[ci] = uint8(cb)
-					crPix[ci] = uint8(cr)
-				}
-			}
-		}
-	}
-
-	var buf bytes.Buffer
-	buf.Grow(dstW * dstH / 10)
-	if err := jpeg.Encode(&buf, ycc, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, 0, 0, 0, 0
-	}
-	return buf.Bytes(), dstX, dstY, dstW, dstH
 }
 
 func (s *ScreenCapturer) safeDXGIGetImage(timeout uint) (err error) {
