@@ -18,6 +18,7 @@
   let currentParentPath = "";
   let pendingConnectTarget = null;
   let pendingApprovalId = null;
+  let pendingOfferId = null;
   let connectAbortCtrl = null;
   let activeTransfers = 0;
 
@@ -26,6 +27,7 @@
   let lastIncomingSig = "";
   let lastTrustedSig = "";
   let lastClipSig = "";
+  let lastSharedFoldersSig = "";
 
   // Zero-queue MJPEG frame dropper + WebCodecs H.264 GPU decoder state
   let decodingVideo = false;
@@ -170,10 +172,8 @@
     document.querySelectorAll(".nav-item").forEach((t) => t.classList.toggle("active", t.dataset.tab === tabName));
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tabName}`));
     if (tabName === "screen" && activePeer) {
-      if (connectMode !== "files" || streamActive) {
-        startStream(true);
-      }
-      $("screenStage").focus();
+      // Do NOT auto-start streaming! Only re-focus stage if already streaming.
+      if (streamActive) $("screenStage").focus();
     }
     if (tabName === "files" && activePeer && $("fsList").children.length <= 1) {
       loadRemoteDir("");
@@ -324,7 +324,7 @@
     ws.binaryType = "arraybuffer";
 
     ws.onopen = () => {
-      if (activePeer && document.querySelector("#view-screen.active")) {
+      if (activePeer && streamActive && document.querySelector("#view-screen.active")) {
         startStream(true);
       }
     };
@@ -367,6 +367,7 @@
   function handleUIEvent(type, payload) {
     switch (type) {
       case "approval_request": showApprovalModal(payload); break;
+      case "transfer_offer": showTransferOfferModal(payload); break;
       case "approval_cancelled":
         if (pendingApprovalId && payload && payload.id === pendingApprovalId) {
           pendingApprovalId = null;
@@ -709,7 +710,7 @@
         stopAutoReconnect();
         lastPeerActivity = performance.now();
         setActivePeer(res.peer);
-        if (connectMode !== "files" || streamActive) {
+        if (streamActive) {
           startStream(true);
         }
         if (remoteAudioEnabled) {
@@ -735,9 +736,18 @@
     toast("Reconnection cancelled");
   };
 
+  function updateStreamButton() {
+    const btn = $("btnToggleStream");
+    if (!btn) return;
+    btn.textContent = streamActive ? "Stop Stream" : "Start Stream";
+    btn.classList.toggle("btn-danger-ghost", streamActive);
+    btn.classList.toggle("btn-primary", !streamActive);
+  }
+
   function startStream(forceKeyframe = true) {
     if (!activePeer) return;
     streamActive = true;
+    updateStreamButton();
     const parts = $("selQuality").value.split("|").map(Number);
     const q = parts[0] || 65;
     const fps = parts[1] || 60;
@@ -756,10 +766,32 @@
       bitrateKbps: bitrateKbps,
       forceKeyframe: forceKeyframe,
     });
+    $("screenStage").focus();
+  }
+
+  function stopStream() {
+    streamActive = false;
+    updateStreamButton();
+    if (fpsModeActive) exitFPSMode(true);
+    releaseAllRemoteInputs();
+    if (activePeer) {
+      sendWS("stream_config", { streaming: false });
+    }
+    resetH264Decoder(false);
+    canvas.classList.add("hidden");
+    $("streamBanner").classList.add("hidden");
+    $("screenPlaceholder").classList.remove("hidden");
+    if (activePeer) {
+      $("screenPlaceholder").querySelector(".empty-title").textContent = `Connected to ${activePeer.deviceName} — Stream Off`;
+      $("screenPlaceholder").querySelector(".empty-sub").textContent = "Desktop video is off (0 KB/s) to keep Wi-Fi latency minimal. Click below whenever you want to stream the screen.";
+      $("btnGoDevices").textContent = "Start Desktop Stream";
+      $("btnGoDevices").onclick = () => startStream(true);
+    }
+    setHudStats("Stream Off • 0 KB/s", lastRttMs);
   }
 
   function setScreenControlsEnabled(enabled) {
-    ["selMonitor", "selQuality", "btnControlMode", "btnRemoteAudio", "btnFpsMouse", "btnKeyLock", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
+    ["btnToggleStream", "selMonitor", "selQuality", "btnControlMode", "btnRemoteAudio", "btnFpsMouse", "btnKeyLock", "btnFitMode", "btnScreenshot", "btnTypeText", "btnSpecialKeys", "btnFullscreen", "btnDisconnectPeer"].forEach((id) => {
       $(id).disabled = !enabled;
     });
   }
@@ -787,14 +819,18 @@
 
       controlEnabled = peer.capabilities ? peer.capabilities.canControl : true;
       updateControlButton();
-      if (connectMode === "files" && !streamActive) {
-        $("screenPlaceholder").querySelector(".empty-title").textContent = `Connected to ${peer.deviceName} (Files Only)`;
-        $("screenPlaceholder").querySelector(".empty-sub").textContent = "Screen streaming is paused to save Wi-Fi bandwidth for file transfers.";
-        $("btnGoDevices").textContent = "Start Remote Screen";
-        $("btnGoDevices").onclick = () => { connectMode = "desktop"; startStream(true); $("screenStage").focus(); };
+      updateStreamButton();
+      if (!streamActive) {
+        canvas.classList.add("hidden");
+        $("screenPlaceholder").classList.remove("hidden");
+        $("screenPlaceholder").querySelector(".empty-title").textContent = `Connected to ${peer.deviceName} — Stream Off`;
+        $("screenPlaceholder").querySelector(".empty-sub").textContent = "Desktop video is off (0 KB/s) to keep Wi-Fi latency minimal. Click below whenever you want to stream the screen.";
+        $("btnGoDevices").textContent = "Start Desktop Stream";
+        $("btnGoDevices").onclick = () => startStream(true);
       }
     } else {
       streamActive = false;
+      updateStreamButton();
       connectMode = "desktop";
       if (fpsModeActive) exitFPSMode(true);
       if (keysLocked) unlockSystemKeys();
@@ -1287,6 +1323,14 @@
     $("chkSyncClipText").checked = st.syncClipboardText;
     $("chkSyncClipImage").checked = st.syncClipboardImage;
     $("chkAllowFiles").checked = st.allowFileTransfer;
+    const fam = st.fileAccessMode || "drop_only";
+    if ($("selFileAccessMode") && document.activeElement !== $("selFileAccessMode")) {
+      $("selFileAccessMode").value = fam;
+    }
+    if ($("sharedFoldersBox")) {
+      $("sharedFoldersBox").classList.toggle("hidden", fam !== "folders");
+    }
+    renderSharedFolders();
     $("chkAllowMic").checked = st.allowMicBridge;
     $("chkAllowCam").checked = st.allowCameraBridge;
     $("chkUseDirectUDP").checked = st.useDirectUdp !== false;
@@ -1392,6 +1436,31 @@
       };
       row.querySelector(".btn-kick").onclick = async () => {
         await api("/api/sessions/disconnect", { method: "POST", json: { sessionId: s.sessionId } });
+        refreshState();
+      };
+      el.appendChild(row);
+    });
+  }
+
+  function renderSharedFolders() {
+    const el = $("sharedFoldersList");
+    if (!el || !state) return;
+    const list = state.settings.sharedFolders || [];
+    const sig = JSON.stringify(list);
+    if (sig === lastSharedFoldersSig) return;
+    lastSharedFoldersSig = sig;
+    if (!list.length) {
+      el.innerHTML = `<div class="empty-mini">No folders shared yet. Click <strong>+ Add Folder…</strong> to expose a folder.</div>`;
+      return;
+    }
+    el.innerHTML = "";
+    list.forEach((folder) => {
+      const row = document.createElement("div");
+      row.className = "mini-item";
+      row.innerHTML = `<span class="mono" style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escapeHtml(folder)}">${escapeHtml(folder)}</span><button class="btn btn-danger-ghost btn-xs">Remove</button>`;
+      row.querySelector("button").onclick = async () => {
+        await api("/api/shared-folders/remove", { method: "POST", json: { path: folder } });
+        toast("Removed shared folder");
         refreshState();
       };
       el.appendChild(row);
@@ -1555,6 +1624,23 @@
   $("btnApproveDeny").onclick = () => resolveApproval(false, false);
   $("btnApproveOnce").onclick = () => resolveApproval(true, false);
   $("btnApproveTrust").onclick = () => resolveApproval(true, true);
+
+  function showTransferOfferModal(req) {
+    pendingOfferId = req.id;
+    $("offerTitle").textContent = `${req.fromDevice} wants to send a file`;
+    $("offerMeta").textContent = `${req.fileName} (${formatBytes(req.totalSize)}) • Saves to your Receive Folder`;
+    $("transferOfferModal").classList.remove("hidden");
+  }
+  async function resolveTransferOffer(allow) {
+    if (!pendingOfferId) return;
+    const id = pendingOfferId;
+    pendingOfferId = null;
+    $("transferOfferModal").classList.add("hidden");
+    await api("/api/transfer/decision", { method: "POST", json: { id, allow } }).catch(() => {});
+    toast(allow ? "Accepted incoming file transfer" : "Declined incoming file transfer", allow ? "ok" : "err");
+  }
+  $("btnOfferDecline").onclick = () => resolveTransferOffer(false);
+  $("btnOfferAccept").onclick = () => resolveTransferOffer(true);
 
   // --- Remote Desktop Input (Absolute + 120Hz Gaming Relative Pointer Lock!) ---
   function normalizedCoords(e) {
@@ -1739,8 +1825,14 @@
     releaseAllRemoteInputs();
   });
 
-  $("selMonitor").onchange = () => { $("selMonitor").blur(); startStream(true); $("screenStage").focus(); };
-  $("selQuality").onchange = () => { $("selQuality").blur(); startStream(true); $("screenStage").focus(); };
+  $("btnToggleStream").onclick = () => {
+    $("btnToggleStream").blur();
+    if (!activePeer) return;
+    if (streamActive) stopStream();
+    else startStream(true);
+  };
+  $("selMonitor").onchange = () => { $("selMonitor").blur(); if (streamActive) startStream(true); $("screenStage").focus(); };
+  $("selQuality").onchange = () => { $("selQuality").blur(); if (streamActive) startStream(true); $("screenStage").focus(); };
   $("btnControlMode").onclick = () => {
     controlEnabled = !controlEnabled;
     if (!controlEnabled) releaseAllRemoteInputs();
@@ -2196,7 +2288,12 @@
     if (!activePeer) return;
     try {
       const resp = await api(`/api/remote/fs/list?path=${encodeURIComponent(path || "")}`);
-      if (resp.error) return toast(resp.error, "err");
+      if (resp.error) {
+        $("fsPathBar").textContent = "Restricted by Remote PC";
+        $("fsShortcuts").innerHTML = "";
+        $("fsList").innerHTML = `<div class="empty-mini" style="padding:14px;line-height:1.5">${escapeHtml(resp.error)}</div>`;
+        return;
+      }
       currentRemotePath = resp.path || "";
       currentParentPath = resp.parent || "";
       $("fsPathBar").textContent = currentRemotePath || "This PC (Logical Drives)";
@@ -2436,6 +2533,8 @@
       syncClipboardImage: $("chkSyncClipImage").checked,
       syncClipboard: $("chkSyncClipText").checked || $("chkSyncClipImage").checked,
       allowFileTransfer: $("chkAllowFiles").checked,
+      fileAccessMode: $("selFileAccessMode") ? $("selFileAccessMode").value : (state.settings.fileAccessMode || "drop_only"),
+      sharedFolders: state.settings.sharedFolders || [],
       allowMicBridge: $("chkAllowMic").checked,
       allowCameraBridge: $("chkAllowCam").checked,
       useDirectUdp: $("chkUseDirectUDP").checked,
@@ -2448,9 +2547,23 @@
     toast("Sync & security preferences saved");
     refreshState();
   }
-  ["chkDiscoveryEnabled", "chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "chkAllowMic", "chkAllowCam", "chkUseDirectUDP", "chkPreferH264", "chkAutoAccept"].forEach((id) => {
-    $(id).addEventListener("change", saveSettings);
+  ["chkDiscoveryEnabled", "chkAllowControl", "chkSyncClipText", "chkSyncClipImage", "chkAllowFiles", "selFileAccessMode", "chkAllowMic", "chkAllowCam", "chkUseDirectUDP", "chkPreferH264", "chkAutoAccept"].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("change", saveSettings);
   });
+  $("btnAddSharedFolder").onclick = async () => {
+    try {
+      const res = await api("/api/shared-folders/add", { method: "POST" });
+      if (res.ok && res.path) {
+        toast(`Shared folder added: ${res.path}`);
+        refreshState();
+      } else if (!res.cancelled && res.error) {
+        toast(res.error, "err");
+      }
+    } catch (e) {
+      toast("Could not add folder: " + e.message, "err");
+    }
+  };
   $("btnSaveRecFolder").onclick = saveSettings;
 
   function escapeHtml(s) {

@@ -32,12 +32,13 @@ type AuthResponse struct {
 }
 
 type Capabilities struct {
-	CanControl    bool   `json:"canControl"`
-	CanClipboard  bool   `json:"canClipboard"`
-	CanFiles      bool   `json:"canFiles"`
-	CanMic        bool   `json:"canMic"`
-	CanCamera     bool   `json:"canCamera"`
-	ReceiveFolder string `json:"receiveFolder"`
+	CanControl     bool   `json:"canControl"`
+	CanClipboard   bool   `json:"canClipboard"`
+	CanFiles       bool   `json:"canFiles"`
+	FileAccessMode string `json:"fileAccessMode"` // "drop_only", "folders", "full"
+	CanMic         bool   `json:"canMic"`
+	CanCamera      bool   `json:"canCamera"`
+	ReceiveFolder  string `json:"receiveFolder"`
 }
 
 type AuthResult struct {
@@ -174,6 +175,15 @@ type FileReceivedEvent struct {
 	Size       int64  `json:"size"`
 	SHA256     string `json:"sha256"`
 	FromDevice string `json:"fromDevice"`
+}
+
+type TransferOfferRequest struct {
+	ID         string `json:"id"`
+	TransferID string `json:"transferId"`
+	FileName   string `json:"fileName"`
+	TotalSize  int64  `json:"totalSize"`
+	FromDevice string `json:"fromDevice"`
+	RemoteIP   string `json:"remoteIp"`
 }
 
 func ComputeAuthHMAC(pin, nonce, serverFingerprint, clientDeviceID string) string {

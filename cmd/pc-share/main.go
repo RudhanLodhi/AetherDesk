@@ -61,6 +61,7 @@ func main() {
 		OnClipboardRemote:  uiSrv.OnRemoteClipboard,
 		OnMediaFrame:       uiSrv.OnMediaFrame,
 		OnFileReceived:     uiSrv.OnFileReceived,
+		OnTransferOffer:    uiSrv.OnTransferOffer,
 		OnTransferProgress: uiSrv.OnTransferProgress,
 		OnSessionsChanged:  uiSrv.OnSessionsChanged,
 	})

@@ -105,6 +105,8 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 	st.ReceiveFolder = receiveDir
 	st.AutoAcceptWithPIN = false
 	st.AllowFileTransfer = true
+	st.FileAccessMode = "folders"
+	st.SharedFolders = []string{receiveDir}
 	st.AllowRemoteControl = true
 	st.SyncClipboard = true
 	st.SyncClipboardText = true
@@ -243,7 +245,7 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 	}
 	t.Logf("Safe folder upload verified: %s", savedPath)
 
-	// 6. Download round-trip
+	// 6. Download round-trip + FileAccessMode folder-jail enforcement!
 	dlResp, err := pc.StreamDownload(savedPath)
 	if err != nil {
 		t.Fatalf("StreamDownload failed: %v", err)
@@ -253,6 +255,34 @@ func TestEndToEndTLSProtocolAndEdgeCases(t *testing.T) {
 	if err != nil || !bytes.Equal(dlBytes, sampleData) {
 		t.Fatalf("downloaded bytes mismatch")
 	}
+
+	// Verify server-side folder jail rejects browsing or downloading outside SharedFolders!
+	secretFile := filepath.Join(tmpDir, "outside-secret.txt")
+	_ = os.WriteFile(secretFile, []byte("top-secret"), 0600)
+	if secResp, secErr := pc.StreamDownload(secretFile); secErr == nil {
+		secResp.Body.Close()
+		if secResp.StatusCode != 403 {
+			t.Fatalf("SECURITY FAILURE: StreamDownload returned HTTP %d for file outside SharedFolders (want 403)!", secResp.StatusCode)
+		}
+	}
+	outList, err := pc.ListRemoteDir(tmpDir)
+	if err != nil || outList.Error == "" {
+		t.Fatalf("SECURITY FAILURE: ListRemoteDir allowed browsing outside SharedFolders! resp=%+v", outList)
+	}
+	t.Log("FileAccessMode=folders jail verified (blocked outside read & browse)")
+
+	// Verify drop_only blocks remote browsing completely!
+	stDrop := serverCfg.GetSettings()
+	stDrop.FileAccessMode = "drop_only"
+	serverCfg.UpdateSettings(stDrop)
+	dropList, err := pc.ListRemoteDir("")
+	if err != nil || dropList.Error == "" {
+		t.Fatalf("SECURITY FAILURE: drop_only allowed remote browsing! resp=%+v", dropList)
+	}
+	// Restore folders mode for remaining chunked transfer test
+	stDrop.FileAccessMode = "folders"
+	serverCfg.UpdateSettings(stDrop)
+	t.Log("FileAccessMode=drop_only browse restriction verified")
 
 	// 7. Mic (0x02) & Camera (0x03) binary media bridge + Clipboard + release_all_keys
 	if err := pc.SendBinary([]byte{0x02, 0x01, 0xE0, 0x01, 0x10, 0x20}); err != nil {

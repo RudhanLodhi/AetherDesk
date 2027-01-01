@@ -24,7 +24,7 @@ import (
 
 const (
 	AppName              = "AetherDesk"
-	AppVersion           = "2.0.0"
+	AppVersion           = "2.1.0"
 	DefaultDiscoveryPort = 47890
 	DefaultServicePort   = 47891
 )
@@ -45,8 +45,10 @@ type Settings struct {
 	SyncClipboard      bool   `json:"syncClipboard"`
 	SyncClipboardText  bool   `json:"syncClipboardText"`
 	SyncClipboardImage bool   `json:"syncClipboardImage"`
-	AllowFileTransfer  bool   `json:"allowFileTransfer"`
-	AllowMicBridge     bool   `json:"allowMicBridge"`
+	AllowFileTransfer  bool     `json:"allowFileTransfer"`
+	FileAccessMode     string   `json:"fileAccessMode"` // "drop_only", "folders", "full"
+	SharedFolders      []string `json:"sharedFolders"`
+	AllowMicBridge     bool     `json:"allowMicBridge"`
 	AllowCameraBridge  bool   `json:"allowCameraBridge"`
 	UseDirectUDP       bool   `json:"useDirectUdp"`
 	PreferH264         bool   `json:"preferH264"`
@@ -210,6 +212,8 @@ func LoadFromDir(dataDir string) (*Config, error) {
 			SyncClipboardText:  true,
 			SyncClipboardImage: true,
 			AllowFileTransfer:  true,
+			FileAccessMode:     "drop_only",
+			SharedFolders:      []string{},
 			AllowMicBridge:     true,
 			AllowCameraBridge:  true,
 			UseDirectUDP:       true,
@@ -251,8 +255,20 @@ func LoadFromDir(dataDir string) (*Config, error) {
 				if _, ok := sm["preferH264"]; !ok {
 					cfg.Settings.PreferH264 = true
 				}
+				if _, ok := sm["fileAccessMode"]; !ok {
+					cfg.Settings.FileAccessMode = "drop_only"
+				}
 			}
 		}
+	}
+
+	switch cfg.Settings.FileAccessMode {
+	case "drop_only", "folders", "full":
+	default:
+		cfg.Settings.FileAccessMode = "drop_only"
+	}
+	if cfg.Settings.SharedFolders == nil {
+		cfg.Settings.SharedFolders = []string{}
 	}
 
 	if cfg.DeviceID == "" {
